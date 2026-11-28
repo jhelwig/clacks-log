@@ -78,7 +78,9 @@ jobs:
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
           - 5432:5432
+        # The disposable test database must not leave an anonymous volume.
         options: >-
+          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -U postgres -d clacks"
           --health-interval 5s --health-timeout 3s --health-retries 10
     env:
