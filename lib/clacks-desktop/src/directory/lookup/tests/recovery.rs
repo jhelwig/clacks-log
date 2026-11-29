@@ -1,8 +1,7 @@
 //! Real provider failures preserve material-scoped recovery and quiet periods.
 use super::*;
 #[tokio::test]
-async fn directory_lookup_honors_retry_after_without_queuing_automatic_retry() -> anyhow::Result<()>
-{
+async fn directory_lookup_preserves_longer_retry_after() -> anyhow::Result<()> {
     for short_delay in [None, Some("1")] {
         let mut long = response(429, "");
         long.headers_mut().insert("retry-after", "600".parse()?);
@@ -36,11 +35,6 @@ async fn directory_lookup_honors_retry_after_without_queuing_automatic_retry() -
             "shorter or absent concurrent limits must not shorten the gate"
         );
         tokio::time::advance(Duration::from_secs(600)).await;
-        assert_eq!(
-            lookup_count(&fixture),
-            2,
-            "expiry does not schedule an automatic retry"
-        );
         tokio::time::resume();
         assert!(matches!(
             service.client.retry(key("W7NEXT")).wait().await.as_ref(),

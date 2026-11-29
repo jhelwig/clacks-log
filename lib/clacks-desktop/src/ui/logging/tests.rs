@@ -984,24 +984,34 @@ async fn queued_save_requests_at_original_deadline_before_execution() -> anyhow:
     let mut view = ready_entry();
     tokio::time::pause();
     view.advance_lookup(&context, Some(&service.client));
-    let due = view.directory.submission().unwrap().due;
+    let (original_key, original_due) = view
+        .directory
+        .submission()
+        .map(|demand| (demand.key, demand.due))
+        .expect("entry has a debounced lookup");
     tokio::time::advance(std::time::Duration::from_millis(100)).await;
     let (sender, mut queued) = mpsc::channel(1);
     view.save(&sender);
     let request = queued.try_recv()?;
     let id = view.submitted.as_ref().unwrap().id();
     view.incoming_call("W7LATER");
-    tokio::time::advance(due - tokio::time::Instant::now() - std::time::Duration::from_millis(1))
-        .await;
-    assert_eq!(provider.lookup_count(), 0);
-    tokio::time::advance(std::time::Duration::from_millis(1)).await;
+    let SettingsAction::Contacts(action) = request.action else {
+        panic!("contact save")
+    };
+    let ContactAction::Save {
+        directory: Some(demand),
+        ..
+    } = &action
+    else {
+        panic!("queued save retains its directory demand");
+    };
+    assert_eq!(demand.key, original_key);
+    assert_eq!(demand.due, original_due);
+
     tokio::time::resume();
     requests(&provider, 2).await;
     assert_eq!(view.contact_call(), "W7LATER");
     let (changes, _) = tokio::sync::watch::channel(());
-    let SettingsAction::Contacts(action) = request.action else {
-        panic!("contact save")
-    };
     let response = contacts::execute(
         &service.store,
         action,
@@ -1009,6 +1019,10 @@ async fn queued_save_requests_at_original_deadline_before_execution() -> anyhow:
         changes,
     )
     .await?;
+    assert!(matches!(
+        &response,
+        contacts::ContactResponse::Saved(clacks_client_store::save::SaveOutcome::Saved(_))
+    ));
     request
         .reply
         .send(SettingsResponse::Contacts(response))

@@ -114,16 +114,26 @@ fn stale_socket_is_recovered_but_other_files_are_preserved() -> anyhow::Result<(
     Ok(())
 }
 
-#[test]
-fn unavailable_owner_has_a_bounded_activation_failure() -> anyhow::Result<()> {
+#[tokio::test(start_paused = true)]
+async fn unavailable_owner_has_a_bounded_activation_failure() -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
     let Election::Owner(owner) = elect(&paths(directory.path()))? else {
         panic!("owner");
     };
-    let started = std::time::Instant::now();
-
-    assert!(activation::request(&owner.address).is_err());
-    assert!(started.elapsed() < std::time::Duration::from_secs(6));
+    let started = tokio::time::Instant::now();
+    let deadline = std::time::Duration::from_secs(3);
+    let timer_resolution = std::time::Duration::from_millis(1);
+    let failure = tokio::time::timeout(
+        deadline + timer_resolution * 2,
+        activation::request_async(&owner.address),
+    )
+    .await?
+    .expect_err("an owner without a listener exhausts the activation deadline");
+    assert!((deadline..=deadline + timer_resolution).contains(&started.elapsed()));
+    assert_eq!(
+        failure.to_string(),
+        "existing workspace owner could not be activated within three seconds"
+    );
     assert!(matches!(
         elect(&paths(directory.path()))?,
         Election::Contended(_)
