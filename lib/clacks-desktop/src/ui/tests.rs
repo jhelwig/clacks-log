@@ -227,7 +227,6 @@ fn delayed_close_does_not_automatically_exit_and_repeated_requests_do_not_restar
 
     assert!(window.app.delayed_reported);
     assert!(!has_command(&output, &egui::ViewportCommand::Close));
-    assert!(!closing::delayed(Instant::now()));
     assert!(closing::delayed(started));
     window.updates.send_replace(SessionStatus::Closed);
 

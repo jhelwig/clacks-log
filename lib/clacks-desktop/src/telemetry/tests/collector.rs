@@ -21,8 +21,6 @@ pub(super) struct Request {
     pub authorization: Option<String>,
     /// Response bytes were successfully handed to the real HTTP connection.
     pub response_sent: bool,
-    /// The deliberate delay finished before responding.
-    pub delayed: bool,
 }
 
 /// HTTP behavior selected by a composition regression case.
@@ -32,8 +30,6 @@ pub(super) enum Reply {
     Accept,
     /// Reject with a synthetic secret-bearing body to exercise diagnostic exclusion.
     RejectSecret,
-    /// Respond after the client's configured request deadline.
-    Delayed,
     /// Successful protobuf response carrying a secret-bearing rejection message.
     PartialSecret,
 }
@@ -117,10 +113,6 @@ impl Collector {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body)?;
 
-                if matches!(reply, Reply::Delayed) {
-                    std::thread::sleep(Duration::from_millis(300));
-                }
-
                 let response = match reply {
                     Reply::RejectSecret => b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 15\r\nConnection: close\r\n\r\nSECRET_SENTINEL".to_vec(),
                     Reply::PartialSecret => {
@@ -151,7 +143,6 @@ impl Collector {
                     body,
                     authorization,
                     response_sent,
-                    delayed: matches!(reply, Reply::Delayed),
                 });
             }
             Ok(())

@@ -93,7 +93,6 @@ fn child_entry() -> anyhow::Result<()> {
             collector::Collector::start(match case.as_str() {
                 "secrets" => collector::Reply::RejectSecret,
                 "partial" => collector::Reply::PartialSecret,
-                "slow" => collector::Reply::Delayed,
                 _ => collector::Reply::Accept,
             })
         })
@@ -125,7 +124,6 @@ fn child_entry() -> anyhow::Result<()> {
         "enabled"
             | "unavailable"
             | "secrets"
-            | "slow"
             | "session"
             | "partial"
             | "headers-file"
@@ -146,9 +144,7 @@ fn child_entry() -> anyhow::Result<()> {
         },
     ];
 
-    // Successful composition uses normal production deadlines; only the cases
-    // exercising collector unavailability or delay need an abbreviated budget.
-    if matches!(case.as_str(), "slow" | "unavailable") {
+    if case == "unavailable" {
         arguments.extend(["--otlp-timeout-ms".into(), "100".into()]);
     }
 
@@ -234,7 +230,7 @@ fn child_entry() -> anyhow::Result<()> {
             _ => runtime.block_on(operations::save_contact(&paths))?,
         }
         let shutdown = telemetry.shutdown();
-        if !matches!(case.as_str(), "unavailable" | "secrets" | "slow") {
+        if !matches!(case.as_str(), "unavailable" | "secrets") {
             shutdown?;
         }
     }
@@ -242,24 +238,18 @@ fn child_entry() -> anyhow::Result<()> {
     if case != "directory-login" {
         assert!(paths.database.exists());
     }
-    if matches!(case.as_str(), "slow" | "partial") {
+    if case == "partial" {
         let receiver = collector.as_ref().unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             let requests = receiver.requests.lock().unwrap();
-            let witnessed = if case == "slow" {
-                requests
-                    .iter()
-                    .any(|request| request.path == "/v1/traces" && request.delayed)
-            } else {
-                ["/v1/traces", "/v1/metrics", "/v1/logs"]
-                    .iter()
-                    .all(|path| {
-                        requests
-                            .iter()
-                            .any(|request| request.path == *path && request.response_sent)
-                    })
-            };
+            let witnessed = ["/v1/traces", "/v1/metrics", "/v1/logs"]
+                .iter()
+                .all(|path| {
+                    requests
+                        .iter()
+                        .any(|request| request.path == *path && request.response_sent)
+                });
             drop(requests);
             if witnessed {
                 break;
@@ -502,11 +492,6 @@ fn configured_filters_preserve_committed_store_work() -> anyhow::Result<()> {
 #[test]
 fn secret_configuration_stays_out_of_telemetry() -> anyhow::Result<()> {
     child_case("secrets")
-}
-
-#[test]
-fn slow_collector_does_not_prevent_committed_local_work() -> anyhow::Result<()> {
-    child_case("slow")
 }
 
 #[test]

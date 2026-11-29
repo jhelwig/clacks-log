@@ -7,8 +7,8 @@ use tokio_util::sync::CancellationToken;
 #[tokio::test]
 async fn stopped_or_expired_connection_does_not_write_a_native_reply() -> anyhow::Result<()> {
     struct Outcomes {
-        stopped: bool,
-        expired: bool,
+        stopped: anyhow::Result<()>,
+        expired: anyhow::Result<()>,
     }
     let (completed, mut outcome) = tokio::sync::mpsc::channel(1);
     // The route supplies an actual Axum socket, without a substitute sink or production hook.
@@ -24,22 +24,15 @@ async fn stopped_or_expired_connection_does_not_write_a_native_reply() -> anyhow
                         kind: FailureKind::Invalid,
                         message: "Connection ended".into(),
                     };
-                    let stopped = send(
-                        &mut socket,
-                        &cancelled,
-                        jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1),
-                        message(),
-                    )
-                    .await
-                    .is_err();
+                    let stopped =
+                        send(&mut socket, &cancelled, jiff::Timestamp::MAX, message()).await;
                     let expired = send(
                         &mut socket,
                         &CancellationToken::new(),
-                        jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1),
+                        jiff::Timestamp::UNIX_EPOCH,
                         message(),
                     )
-                    .await
-                    .is_err();
+                    .await;
                     let _ = completed.send(Outcomes { stopped, expired }).await;
                 })
             }
@@ -53,10 +46,19 @@ async fn stopped_or_expired_connection_does_not_write_a_native_reply() -> anyhow
         .await?
         .ok_or_else(|| anyhow::anyhow!("connection result missing"))?;
     server.abort();
-    assert!(result.stopped, "shutdown must prevent a new socket write");
-    assert!(
-        result.expired,
-        "expired access must prevent a new socket write"
+    assert_eq!(
+        result
+            .stopped
+            .expect_err("shutdown prevents a new socket write")
+            .to_string(),
+        "Synchronization stopped"
+    );
+    assert_eq!(
+        result
+            .expired
+            .expect_err("expired access prevents a new socket write")
+            .to_string(),
+        "Client authorization expired"
     );
     Ok(())
 }
