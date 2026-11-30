@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM clacks.retained_accepted\nWHERE account = $1 AND kind = $2 AND record_id = $3 AND envelope_id = ANY($4::bigint[])\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "208de1b35616e19d6e85babc575a946383ecf29b8657a2ed4a6b2a188d2f21d2"
+}

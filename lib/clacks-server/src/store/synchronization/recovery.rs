@@ -6,15 +6,61 @@ use crate::{
     store::{
         AccountStore,
         metadata::{self, account, lineage},
+        payload,
     },
 };
 use clacks_sync::{
-    account::{Baseline, InstalledCheckpoint},
+    account::{Baseline, EvidenceView, InstalledCheckpoint},
     client::OriginalBasis,
+    compare::{RecordRelation, compare_records},
     lineage::Lineage,
     record::AcceptedRecord,
     recovery::{RecoveredDecision, RecoveryBoundaryPlan},
 };
+
+/// Determine whether a head has settled a previously retained accepted version.
+pub(crate) fn covers_alternative(
+    head: &AcceptedRecord,
+    alternative: &AcceptedRecord,
+    evidence: &EvidenceView<'_>,
+) -> anyhow::Result<bool> {
+    Ok(matches!(
+        compare_records(alternative, head, evidence)?,
+        RecordRelation::Before | RecordRelation::SameVersion
+    ))
+}
+
+/// Retire covered recovery references without changing any other payload roots.
+pub(super) async fn retire_covered(
+    connection: &mut sqlx::PgConnection,
+    head: &AcceptedRecord,
+) -> anyhow::Result<()> {
+    let key = head.key();
+    let owner = key.account.to_string();
+    let kind = payload::kind(key.id);
+    let id = key.id.to_string();
+    let retained = sqlx::query_file!("sql/discovery/retained.sql", owner, kind, id)
+        .fetch_all(&mut *connection)
+        .await?;
+    if retained.is_empty() {
+        return Ok(());
+    }
+    let interpretation = account::interpretation(connection, key.account).await?;
+    let mut covered = Vec::new();
+    for row in retained {
+        let alternative =
+            metadata::accepted::load_envelope(connection, key, row.envelope_id).await?;
+        if covers_alternative(head, &alternative, &interpretation.view())? {
+            covered.push(row.envelope_id);
+        }
+    }
+    if !covered.is_empty() {
+        sqlx::query_file!("sql/recovery/retire.sql", owner, kind, id, &covered)
+            .execute(connection)
+            .await?;
+    }
+    Ok(())
+}
 
 /// Store a core-planned boundary and account state together under the existing account lock.
 pub(super) async fn boundary(

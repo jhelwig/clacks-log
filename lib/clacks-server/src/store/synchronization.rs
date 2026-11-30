@@ -257,7 +257,8 @@ async fn install_accepted(
     )
     .execute(&mut *connection)
     .await?;
-    account::save(connection, next_account).await
+    account::save(connection, next_account).await?;
+    recovery::retire_covered(connection, accepted).await
 }
 
 /// Save this client's completed issued coverage without advancing another client's retention pin.

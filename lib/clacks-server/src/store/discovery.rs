@@ -145,10 +145,10 @@ impl Source {
                         account: client.account,
                         id: payload::record_id(&row.kind, &row.record_id)?,
                     };
-                    if let clacks_sync::record::Observation::Accepted(value) =
+                    let head =
                         synchronization::context::observation(&mut transaction, &current, key)
-                            .await?
-                    {
+                            .await?;
+                    if let clacks_sync::record::Observation::Accepted(value) = &head {
                         requirements.push(RecordRequirement {
                             key,
                             stamp: value.stamp.clone(),
@@ -157,7 +157,7 @@ impl Source {
                                 clacks_sync::record::RecordState::Deleted
                             ),
                         });
-                        accepted.push(value);
+                        accepted.push(value.clone());
                     }
                     for retained in sqlx::query_file!(
                         "sql/discovery/retained.sql",
@@ -174,7 +174,16 @@ impl Source {
                             retained.envelope_id,
                         )
                         .await?;
-                        if !accepted.contains(&value) && !support.contains(&value) {
+                        if matches!(
+                            &head,
+                            clacks_sync::record::Observation::Accepted(head)
+                                if synchronization::recovery::covers_alternative(
+                                    head, &value, &interpretation.view()
+                                )?
+                        ) {
+                            continue;
+                        }
+                        if !support.contains(&value) {
                             support.push(value);
                         }
                     }

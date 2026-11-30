@@ -299,7 +299,13 @@ pub(crate) async fn receive(
         }
         for value in &group {
             let id = metadata::accepted::insert_envelope(&mut transaction, value).await?;
-            if !reviews.is_empty() {
+            if !reviews.is_empty()
+                && !matches!(
+                    context::observation(&mut transaction, &current, value.key()).await?,
+                    Observation::Accepted(head)
+                        if recovery::covers_alternative(&head, value, &interpretation.view())?
+                )
+            {
                 sqlx::query_file!(
                     "sql/recovery/retain.sql",
                     client.account.to_string(),

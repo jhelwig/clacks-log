@@ -1,13 +1,15 @@
 //! Native liveness proofs for historical bodies and retained ordering descriptions.
 
 use crate::store::{
-    metadata::{account, clock},
+    metadata::{accepted, account, clock},
     payload,
+    synchronization::recovery::covers_alternative,
 };
 use clacks_model::ids::AccountId;
 use clacks_sync::{
+    account::EvidenceView,
     compaction::installation::common_coverage,
-    record::{Position, RecordKey, RecordState, RecordValue, VersionStamp},
+    record::{Position, RecordId, RecordKey, RecordState, RecordValue, VersionStamp},
     service::{SupportRequirement, VersionReference, dependency::represents},
     transfer::RecordRequirement,
 };
@@ -26,11 +28,20 @@ pub(super) struct Roots {
 struct Envelope {
     /// Concrete representation to retain when its native fact/effect is needed.
     id: i64,
+    /// Stored native body identity shared by equivalent projections.
+    payload: i64,
     /// Complete native ordering and deletion descriptor.
     descriptor: RecordRequirement,
+    /// This is the account's current accepted head for the record.
+    head: bool,
+    /// This envelope has a retained recovery reference.
+    recovery: bool,
+    /// A staged receipt or an external binding also keeps this envelope.
+    other_root: bool,
 }
 
-/// Trace actual body consumers without turning missing ordering into a successor.
+/// Trace actual body consumers and retire recovery references covered by current evidence.
+/// The caller must hold the account write lock.
 pub(super) async fn load(connection: &mut PgConnection, owner: AccountId) -> anyhow::Result<Roots> {
     let current = account::load(connection, owner).await?;
     let membership = crate::enrollment::membership::snapshot(connection, &current).await?;
@@ -49,12 +60,16 @@ pub(super) async fn load(connection: &mut PgConnection, owner: AccountId) -> any
             id: payload::record_id(&row.kind, &row.record_id)?,
         };
 
-        if row.rooted {
+        if row.head || row.recovery || row.other_root {
             live.insert(row.envelope_id);
         }
 
         envelopes.entry(key).or_default().push(Envelope {
             id: row.envelope_id,
+            payload: row.payload_id,
+            head: row.head,
+            recovery: row.recovery,
+            other_root: row.other_root,
             descriptor: RecordRequirement {
                 key,
                 deleted: row.deleted,
@@ -68,6 +83,32 @@ pub(super) async fn load(connection: &mut PgConnection, owner: AccountId) -> any
                 )?,
             },
         });
+    }
+
+    for (&key, versions) in &envelopes {
+        let Some(head) = versions.iter().find(|version| version.head) else {
+            continue;
+        };
+        let mut covered = Vec::new();
+        for alternative in versions.iter().filter(|version| version.recovery) {
+            if covered_alternative(connection, head, alternative, &interpretation.view()).await? {
+                covered.push(alternative.id);
+                if !alternative.head && !alternative.other_root {
+                    live.remove(&alternative.id);
+                }
+            }
+        }
+        if !covered.is_empty() {
+            sqlx::query_file!(
+                "sql/recovery/retire.sql",
+                owner.to_string(),
+                payload::kind(key.id),
+                key.id.to_string(),
+                &covered
+            )
+            .execute(&mut *connection)
+            .await?;
+        }
     }
 
     let mut requirements = VecDeque::new();
@@ -105,12 +146,8 @@ pub(super) async fn load(connection: &mut PgConnection, owner: AccountId) -> any
                 continue;
             }
 
-            let value = crate::store::metadata::accepted::load_envelope(
-                connection,
-                envelope.descriptor.key,
-                envelope.id,
-            )
-            .await?;
+            let value =
+                accepted::load_envelope(connection, envelope.descriptor.key, envelope.id).await?;
             if let RecordState::Live(RecordValue::Service(service)) = value.state() {
                 requirements.extend(service.support.required.iter().cloned());
             }
@@ -186,4 +223,35 @@ pub(super) async fn load(connection: &mut PgConnection, owner: AccountId) -> any
         envelopes: live.into_iter().collect(),
         stamps: protected,
     })
+}
+
+/// Prove ordering from the stored descriptors, opening only service values whose
+/// support must be compared at the same acceptance coordinate.
+async fn covered_alternative(
+    connection: &mut PgConnection,
+    head: &Envelope,
+    alternative: &Envelope,
+    evidence: &EvidenceView<'_>,
+) -> anyhow::Result<bool> {
+    let key = head.descriptor.key;
+    if head.descriptor.stamp.accepted_at() == alternative.descriptor.stamp.accepted_at() {
+        if matches!(key.id, RecordId::Service(_)) {
+            let current = accepted::load_envelope(connection, key, head.id).await?;
+            let historical = accepted::load_envelope(connection, key, alternative.id).await?;
+            return covers_alternative(&current, &historical, evidence);
+        }
+        if head.payload != alternative.payload {
+            return Ok(false);
+        }
+    }
+
+    represents(
+        &SupportRequirement::CoveredEffect(VersionReference {
+            key,
+            stamp: alternative.descriptor.stamp.clone(),
+            deleted: alternative.descriptor.deleted,
+        }),
+        &head.descriptor,
+        evidence,
+    )
 }

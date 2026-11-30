@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT a.envelope_id, a.kind, a.record_id, p.deleted, s.timeline_id, s.revision, s.baseline_id, v.body,\n       (EXISTS (SELECT 1 FROM clacks.accepted_head h WHERE h.account = a.account AND h.envelope_id = a.envelope_id)\n        OR EXISTS (SELECT 1 FROM clacks.retained_accepted r WHERE r.account = a.account AND r.envelope_id = a.envelope_id)\n        OR EXISTS (SELECT 1 FROM clacks.staged_accepted r WHERE r.account = a.account AND r.envelope_id = a.envelope_id)\n        OR EXISTS (SELECT 1 FROM clacks.current_external_binding b WHERE b.account = a.account AND b.envelope_id = a.envelope_id)) AS \"rooted!: bool\"\nFROM clacks.accepted_record a\nJOIN clacks.payload p ON p.payload_id = a.payload_id\nJOIN clacks.version_stamp s ON s.stamp_id = a.stamp_id\nJOIN clacks.record_vector v ON v.vector_id = s.vector_id\nWHERE a.account = $1 ORDER BY a.envelope_id DESC\n",
+  "query": "SELECT a.envelope_id, a.payload_id, a.kind, a.record_id, p.deleted,\n       s.timeline_id, s.revision, s.baseline_id, v.body,\n       EXISTS (SELECT 1 FROM clacks.accepted_head h WHERE h.account = a.account AND h.envelope_id = a.envelope_id) AS \"head!: bool\",\n       EXISTS (SELECT 1 FROM clacks.retained_accepted r WHERE r.account = a.account AND r.envelope_id = a.envelope_id) AS \"recovery!: bool\",\n       (EXISTS (SELECT 1 FROM clacks.staged_accepted r WHERE r.account = a.account AND r.envelope_id = a.envelope_id)\n        OR EXISTS (SELECT 1 FROM clacks.current_external_binding b WHERE b.account = a.account AND b.envelope_id = a.envelope_id)) AS \"other_root!: bool\"\nFROM clacks.accepted_record a\nJOIN clacks.payload p ON p.payload_id = a.payload_id\nJOIN clacks.version_stamp s ON s.stamp_id = a.stamp_id\nJOIN clacks.record_vector v ON v.vector_id = s.vector_id\nWHERE a.account = $1 ORDER BY a.envelope_id DESC\n",
   "describe": {
     "columns": [
       {
@@ -16,6 +16,17 @@
       },
       {
         "ordinal": 1,
+        "name": "payload_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "clacks.accepted_record",
+            "name": "payload_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
         "name": "kind",
         "type_info": "Text",
         "origin": {
@@ -26,7 +37,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "record_id",
         "type_info": "Text",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "deleted",
         "type_info": "Bool",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "timeline_id",
         "type_info": "Text",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "revision",
         "type_info": "Int8",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "baseline_id",
         "type_info": "Text",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "body",
         "type_info": "Text",
         "origin": {
@@ -92,8 +103,20 @@
         }
       },
       {
-        "ordinal": 8,
-        "name": "rooted!: bool",
+        "ordinal": 9,
+        "name": "head!: bool",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "recovery!: bool",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "other_root!: bool",
         "type_info": "Bool",
         "origin": "Expression"
       }
@@ -112,8 +135,11 @@
       false,
       false,
       false,
+      false,
+      null,
+      null,
       null
     ]
   },
-  "hash": "3c073439c75211bfbfd68b7d49240e06155c5f93d9e9ef27eab01235fcb9595c"
+  "hash": "3e89935d1ddd5a497ea9c821cb8063bb6a8e6f96a115130c9e939c08579d41cc"
 }
