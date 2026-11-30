@@ -8,11 +8,12 @@ mod tests;
 
 use crate::workspace::{AppDirectories, relative_to};
 use ::config::Config;
+use anyhow::Context;
 use clap::Parser;
 use serde::Deserialize;
 use std::path::PathBuf;
 
-/// Explicit launch controls; omitted values preserve lower-priority settings.
+/// Explicit launch controls for selecting a workspace and configuring startup.
 #[derive(Parser)]
 #[command(
     name = "clacks-log",
@@ -21,10 +22,10 @@ use std::path::PathBuf;
     about = "Clacks Log native desktop logger"
 )]
 pub(crate) struct Cli {
-    /// Select an account workspace directory.
+    /// Select an account workspace directory, overriding configuration defaults.
     #[arg(long)]
     pub workspace: Option<PathBuf>,
-    /// Read this configuration file instead of the OS-conventional default.
+    /// Read this configuration file. Installed-app builds also have an OS default.
     #[arg(long)]
     pub config: Option<PathBuf>,
     /// Select an immutable geographic bundle instead of installed resources.
@@ -76,17 +77,19 @@ pub(crate) struct StartupContext {
     pub cwd: PathBuf,
     /// Environment settings source for this launch.
     pub environment: ::config::Environment,
-    /// OS-conventional configuration and local-data roots.
-    pub directories: AppDirectories,
+    /// OS-conventional configuration and local-data roots, when enabled for this build.
+    pub directories: Option<AppDirectories>,
 }
 
 impl StartupContext {
-    /// Discover OS path conventions and select the normal process environment source.
+    /// Select process inputs and discover OS paths when installed-app defaults are enabled.
     pub fn discover() -> anyhow::Result<Self> {
         Ok(Self {
             cwd: std::env::current_dir()?,
             environment: ::config::Environment::default(),
-            directories: AppDirectories::discover()?,
+            directories: cfg!(feature = "installed-app-defaults")
+                .then(AppDirectories::discover)
+                .transpose()?,
         })
     }
 }
@@ -146,16 +149,26 @@ impl Default for LogSettings {
 
 /// Resolve standard sources and validate startup settings before opening a workspace.
 pub(crate) fn resolve(cli: Cli, context: &StartupContext) -> anyhow::Result<DesktopConfig> {
-    // Load the selected file before resolving values relative to its directory.
     let config_path = cli
         .config
         .as_ref()
         .map(|path| relative_to(path, &context.cwd))
-        .unwrap_or_else(|| context.directories.config.join("config.toml"));
-    let file = sources::file(&config_path, cli.config.is_some())?;
+        .or_else(|| {
+            context
+                .directories
+                .as_ref()
+                .map(|directories| directories.config.join("config.toml"))
+        });
+    let file = match &config_path {
+        Some(path) => sources::file(path, cli.config.is_some())?,
+        None => file::FileConfig::default(),
+    };
 
     // Paths retain the directory of the source that supplied them.
-    let file_base = config_path.parent().unwrap_or(&context.cwd);
+    let file_base = config_path
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .unwrap_or(&context.cwd);
     let workspace = cli
         .workspace
         .as_ref()
@@ -165,7 +178,13 @@ pub(crate) fn resolve(cli: Cli, context: &StartupContext) -> anyhow::Result<Desk
                 .as_ref()
                 .map(|path| relative_to(path, file_base))
         })
-        .unwrap_or_else(|| context.directories.data.join("workspace"));
+        .or_else(|| {
+            context
+                .directories
+                .as_ref()
+                .map(|directories| directories.data.join("workspace"))
+        })
+        .context("select a workspace with --workspace or in the file supplied by --config")?;
 
     let geography_bundle = cli
         .geography_bundle

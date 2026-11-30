@@ -14,10 +14,10 @@ impl Inputs {
         StartupContext {
             cwd: self.cwd.clone(),
             environment: ::config::Environment::default().source(Some(self.values.clone())),
-            directories: AppDirectories {
+            directories: Some(AppDirectories {
                 config: self.directories.config.clone(),
                 data: self.directories.data.clone(),
-            },
+            }),
         }
     }
 }
@@ -40,6 +40,8 @@ fn absent_default_config_uses_managed_paths_and_bounded_defaults() -> anyhow::Re
 
     let config = resolve(Cli::try_parse_from(["clacks-log"])?, &env.context())?;
 
+    assert_eq!(config.workspace, env.directories.data.join("workspace"));
+    assert_eq!(config.logs.directory, config.workspace.join("logs"));
     assert!(!config.telemetry.enabled);
     assert_eq!(config.logs.filter.to_string(), "info");
     assert_eq!(config.logs.retained_files, 7);
@@ -436,5 +438,23 @@ fn selected_config_is_an_exact_file_and_unreadable_default_is_not_absence() -> a
     std::fs::create_dir_all(inputs.directories.config.join("config.toml"))?;
 
     assert!(resolve(Cli::try_parse_from(["clacks-log"])?, &inputs.context()).is_err());
+    Ok(())
+}
+
+#[test]
+fn config_can_select_workspace_without_defaults() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let context = StartupContext {
+        directories: None,
+        ..environment(directory.path().into()).context()
+    };
+    std::fs::write(
+        directory.path().join("configured.toml"),
+        "workspace = 'other'",
+    )?;
+
+    let arguments = Cli::try_parse_from(["clacks-log", "--config", "configured.toml"])?;
+    let config = resolve(arguments, &context)?;
+    assert_eq!(config.workspace, directory.path().join("other"));
     Ok(())
 }

@@ -224,7 +224,7 @@ jobs:
           "name=$name" >> $env:GITHUB_OUTPUT
           "artifact=$($metadata.artifact_name)" >> $env:GITHUB_OUTPUT
       - name: Build production desktop with Windows resources
-        run: cargo build -p clacks-log --release --target x86_64-pc-windows-msvc --locked --offline
+        run: cargo build -p clacks-log --release --features installed-app-defaults --target x86_64-pc-windows-msvc --locked --offline
       - name: Verify executable build identity without opening a workspace
         env:
           APP_VERSION: ${{ steps.identity.outputs.version }}
@@ -443,7 +443,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       - name: Build production Apple Silicon desktop
         run: |
-          cargo build -p clacks-log --release --target aarch64-apple-darwin --locked --offline
+          cargo build -p clacks-log --release --features installed-app-defaults --target aarch64-apple-darwin --locked --offline
           target/aarch64-apple-darwin/release/clacks-log --help
       - name: Generate macOS runtime notices
         run: |

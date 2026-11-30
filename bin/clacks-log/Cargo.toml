@@ -10,6 +10,9 @@ publish.workspace = true
 [target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
 
+[features]
+installed-app-defaults = ["clacks-desktop/installed-app-defaults"]
+
 [dependencies]
 anyhow.workspace = true
 clacks-desktop.workspace = true

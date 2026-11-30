@@ -11,10 +11,16 @@ cargo run --bin clacks-log -- --help
 cargo run --bin clacks-log -- --workspace /absolute/path/to/workspace
 ```
 
-Without an override, `directories::ProjectDirs::from("", "", "Clacks Log")`
+Ordinary builds require a workspace selected with `--workspace` or named
+in a file explicitly supplied with `--config <file>`. CI desktop packages enable
+`installed-app-defaults`, which enables the OS-conventional paths below.
+To enable those defaults in a local build, pass
+`--features installed-app-defaults` when building `clacks-log`.
+
+With the feature enabled, `directories::ProjectDirs::from("", "", "Clacks Log")`
 selects the OS-local data directory, with `workspace` beneath it. Configuration
 is `config.toml` beneath the corresponding OS application configuration directory.
-Use `--config <file>` to select another file. Command-line relative paths use
+Use `--workspace` or `--config <file>` to select another path. Command-line relative paths use
 the launch directory; file-relative paths use the configuration file's directory.
 The workspace contains `workspace.sqlite`, SQLite sidecars, `instance.lock` and
 (default) `logs/`. Never remove a live instance lock file.
