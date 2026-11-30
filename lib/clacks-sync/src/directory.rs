@@ -43,13 +43,10 @@ pub fn combine_states(
 
 /// Carry every known key winner into local working values without changing accepted versions.
 pub(crate) fn retain_winners(next: &mut ClientRecord, prior: &ClientRecord) -> anyhow::Result<()> {
-    let Some(RecordState::Live(RecordValue::Directory(_))) = next.working_state() else {
+    let Some(state @ RecordState::Live(RecordValue::Directory(_))) = next.working_state() else {
         return Ok(());
     };
-    let mut combined = next
-        .working_state()
-        .cloned()
-        .ok_or_else(|| anyhow::anyhow!("Directory state missing"))?;
+    let mut combined = state.clone();
     for state in prior
         .working_state()
         .into_iter()

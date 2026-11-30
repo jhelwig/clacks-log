@@ -150,14 +150,20 @@ pub(crate) struct CandidateIndex {
 }
 
 impl CandidateIndex {
-    pub fn new(records: Vec<ClientRecord>, stop: &CancellationToken) -> anyhow::Result<Self> {
+    /// Index live candidates, or return `None` if preparation is cancelled.
+    pub fn new(
+        records: Vec<ClientRecord>,
+        stop: &CancellationToken,
+    ) -> anyhow::Result<Option<Self>> {
         let mut index = Self {
             by_id: BTreeMap::new(),
             by_worked_call: BTreeMap::new(),
             catalog: RecognitionCatalog::adif_318()?,
         };
         for record in records {
-            anyhow::ensure!(!stop.is_cancelled(), "Import cancelled");
+            if stop.is_cancelled() {
+                return Ok(None);
+            }
             let saved = working(&record)
                 .ok_or_else(|| anyhow::anyhow!("Import candidate has no live contact"))?;
             let id = saved.id();
@@ -169,10 +175,12 @@ impl CandidateIndex {
             index.by_id.insert(id, record);
         }
         for entries in index.by_worked_call.values_mut() {
-            anyhow::ensure!(!stop.is_cancelled(), "Import cancelled");
+            if stop.is_cancelled() {
+                return Ok(None);
+            }
             entries.sort_unstable();
         }
-        Ok(index)
+        Ok(Some(index))
     }
 
     pub fn saved(&self, id: QsoId) -> Option<(&ClientRecord, &Qso)> {

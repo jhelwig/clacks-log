@@ -14,6 +14,7 @@ use crate::{
         digest::{CredentialKind, digest},
         store::OAuthStore,
     },
+    store::identities::IdentityError,
 };
 use clacks_model::ids::{AccountId, ClientActorId};
 use jiff::Timestamp;
@@ -120,7 +121,7 @@ pub(crate) async fn remember_approval(
     .fetch_one(&mut *transaction)
     .await?
     .valid;
-    anyhow::ensure!(valid, "authorizing login identity is no longer linked");
+    anyhow::ensure!(valid, IdentityError::LoginChanged);
     let (kind, target) = match purpose {
         ApprovalPurpose::New => ("new", None),
         ApprovalPurpose::RecoverActive { actor } => ("recover_active", Some(actor.to_string())),

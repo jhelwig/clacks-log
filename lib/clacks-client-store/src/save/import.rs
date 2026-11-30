@@ -38,11 +38,33 @@ pub enum ImportRowOutcome {
     },
 }
 
+/// A guarded import rejected the supplied row before commit.
+#[derive(Debug, thiserror::Error)]
+pub enum ImportRowError {
+    /// The supplied basis identifies a different account or contact.
+    #[error("Import basis does not identify this contact")]
+    BasisKeyMismatch,
+    /// The supplied basis has no live working contact.
+    #[error("Import basis has no live contact")]
+    BasisWithoutLiveContact,
+    /// The proposed contact omits one or more existing memberships.
+    #[error("Import cannot remove existing tag memberships")]
+    MembershipRemoval,
+    /// A supplied assertion refers to a different contact.
+    #[error("Import assertion belongs to another contact")]
+    AssertionForAnotherContact,
+    /// A different saved record occupies the assertion identity.
+    #[error("Imported assertion identity already names a different saved record")]
+    AssertionIdentityCollision,
+}
+
 /// Apply the QSO, its memberships, and its source assertions in one local
 /// transaction if the saved record still matches the one supplied in `row.expected`.
 ///
 /// Reuse equivalent live assertions even when the caller supplies new assertion IDs.
 /// Changed records enter ordinary per-record synchronization after commit.
+/// Rejected bases, membership removals, wrong-contact assertions, and assertion
+/// identity collisions return [`ImportRowError`].
 /// An error from commit can leave the outcome uncertain.
 pub async fn apply_import_row(
     store: &ClientStore,
@@ -53,13 +75,10 @@ pub async fn apply_import_row(
         id: RecordId::Qso(row.qso.id()),
     };
     let previous = if let Some(expected) = row.expected {
-        anyhow::ensure!(
-            expected.key() == key,
-            "Import basis does not identify this contact"
-        );
+        anyhow::ensure!(expected.key() == key, ImportRowError::BasisKeyMismatch);
         match expected.working_state() {
             Some(RecordState::Live(RecordValue::Qso(qso))) => Some(qso.as_ref()),
-            _ => anyhow::bail!("Import basis has no live contact"),
+            _ => anyhow::bail!(ImportRowError::BasisWithoutLiveContact),
         }
     } else {
         None
@@ -67,7 +86,7 @@ pub async fn apply_import_row(
 
     anyhow::ensure!(
         previous.is_none_or(|previous| previous.tags().is_subset(row.qso.tags())),
-        "Import cannot remove existing tag memberships"
+        ImportRowError::MembershipRemoval
     );
     let memberships_added = match previous {
         Some(previous) => row.qso.tags().difference(previous.tags()).count(),
@@ -114,7 +133,7 @@ pub async fn apply_import_row(
         for assertion in row.assertions {
             anyhow::ensure!(
                 assertion.qso == qso,
-                "Import assertion belongs to another contact"
+                ImportRowError::AssertionForAnotherContact
             );
             if existing.iter().any(|old| equivalent(old, &assertion)) {
                 continue;
@@ -130,7 +149,7 @@ pub async fn apply_import_row(
                     save_in(&mut transaction, key, None, state).await?,
                     SaveOutcome::Saved(_)
                 ),
-                "Imported assertion identity already names a different saved record"
+                ImportRowError::AssertionIdentityCollision
             );
             existing.push(assertion);
             assertions_added += 1;

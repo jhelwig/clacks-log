@@ -96,27 +96,23 @@ pub(crate) fn insert(session: &SessionPgSession, flow: PendingFlow, age: i64) {
     session.set(PENDING, flows);
 }
 
-/// Remove and validate a returning request using native middleware session values.
+/// Consume the state and return its pending request only while it is valid.
 pub(crate) fn take(
     session: &SessionPgSession,
     state: &str,
     provider: &str,
     age: i64,
-) -> anyhow::Result<PendingFlow> {
+) -> Option<PendingFlow> {
     let mut flows: BTreeMap<String, PendingFlow> = session.get_remove(PENDING).unwrap_or_default();
     let found = flows.remove(state);
     session.set(PENDING, flows);
-    let flow = found
-        .ok_or_else(|| anyhow::anyhow!("authorization context is missing; restart the action"))?;
+    let flow = found?;
     let now = jiff::Timestamp::now()
         .as_nanosecond()
         .div_euclid(1_000_000_000) as i64;
-    anyhow::ensure!(
-        flow.state == CsrfToken::new(state.to_owned())
-            && flow.provider == provider
-            && flow.created_at <= now
-            && now.saturating_sub(flow.created_at) <= age,
-        "authorization context is invalid or expired; restart the action"
-    );
-    Ok(flow)
+    (flow.state == CsrfToken::new(state.to_owned())
+        && flow.provider == provider
+        && flow.created_at <= now
+        && now.saturating_sub(flow.created_at) <= age)
+        .then_some(flow)
 }

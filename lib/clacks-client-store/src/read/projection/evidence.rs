@@ -122,12 +122,12 @@ pub(super) fn evaluate(
     if !related {
         return Ok(result);
     }
-    let projection = match context.projection() {
-        Ok(v) => v,
-        Err(e) => {
-            result.facts.diagnostics.push(e.to_string());
-            return Ok(result);
-        }
+    let Some(projection) = context.projection() else {
+        result
+            .facts
+            .diagnostics
+            .push("Ordinary output profile is unavailable".into());
+        return Ok(result);
     };
     observations::evaluate(qso, input, context, &projection, &mut result)?;
     if needs.services {

@@ -64,15 +64,14 @@ async fn complete(
         .providers
         .get(&key)
         .ok_or(AuthError::InvalidCallback)?;
-    let flow = pending::take(&session, &query.state, &key, state.config.pending_seconds).map_err(
-        |_| {
+    let flow = pending::take(&session, &query.state, &key, state.config.pending_seconds)
+        .ok_or_else(|| {
             tracing::info!(
                 provider = %key,
                 "Authorization context missing or expired; restart required"
             );
             AuthError::InvalidCallback
-        },
-    )?;
+        })?;
 
     if query.error.is_some() {
         tracing::info!(provider = %key, "Identity provider declined authorization");

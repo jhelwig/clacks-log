@@ -7,7 +7,10 @@ use crate::oauth::{
     revocation,
     rows::{AccessRow, RefreshRow},
 };
-use crate::store::metadata::account::{load as account_in, save as save_account};
+use crate::store::{
+    identities::IdentityError,
+    metadata::account::{load as account_in, save as save_account},
+};
 use clacks_model::ids::{AccountId, ClientActorId};
 use clacks_sync::{
     account::AccountMetadata,
@@ -282,7 +285,7 @@ pub(super) async fn revoke(
     .fetch_one(&mut *transaction)
     .await?
     .valid;
-    anyhow::ensure!(valid, "authorizing identity is no longer linked");
+    anyhow::ensure!(valid, IdentityError::LoginChanged);
     let account = account_in(&mut transaction, principal.account_id).await?;
     let members = snapshot(&mut transaction, &account).await?;
     let update = clacks_sync::membership::revoke(actor, &account, &members)?;
