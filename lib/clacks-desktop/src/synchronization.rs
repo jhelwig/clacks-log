@@ -43,14 +43,11 @@ pub(crate) struct ExchangeGate(Arc<RwLock<()>>);
 
 impl ExchangeGate {
     /// Wait for any active exchange to finish and return a shared pause guard.
-    /// A cancelled wait returns an error without taking a hold.
-    pub(crate) async fn pause(
-        &self,
-        stop: &CancellationToken,
-    ) -> anyhow::Result<OwnedRwLockReadGuard<()>> {
+    /// A cancelled wait returns `None` without taking a hold.
+    pub(crate) async fn pause(&self, stop: &CancellationToken) -> Option<OwnedRwLockReadGuard<()>> {
         tokio::select! {
             biased;
-            _ = stop.cancelled() => anyhow::bail!("Import cancelled"),
+            _ = stop.cancelled() => None,
             guard = async {
                 match self.0.clone().try_read_owned() {
                     Ok(guard) => guard,
@@ -59,7 +56,7 @@ impl ExchangeGate {
                         self.0.clone().read_owned().await
                     }
                 }
-            } => Ok(guard),
+            } => Some(guard),
         }
     }
 

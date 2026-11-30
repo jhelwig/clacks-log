@@ -87,16 +87,13 @@ pub struct ReadContext {
 }
 
 impl ReadContext {
-    /// Borrow the installed ordinary context for service normalization.
-    pub fn projection(&self) -> anyhow::Result<ProjectionContext<'_>> {
-        Ok(ProjectionContext {
+    /// Borrow the ordinary context for service normalization when it is installed.
+    pub fn projection(&self) -> Option<ProjectionContext<'_>> {
+        Some(ProjectionContext {
             recognition: self.recognition,
             definitions: &self.definitions,
             profiles: &self.profiles,
-            export: self
-                .ordinary
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("Ordinary output profile is unavailable"))?,
+            export: self.ordinary.as_ref()?,
             resolutions: &self.resolutions,
         })
     }

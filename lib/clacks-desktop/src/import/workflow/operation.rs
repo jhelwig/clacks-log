@@ -6,9 +6,10 @@ use crate::{
     synchronization::ExchangeGate,
     telemetry::failure::error_class,
 };
+use anyhow::Context;
 use clacks_client_store::{
     read,
-    save::import::{ImportRowOutcome, ResolvedImportRow, apply_import_row},
+    save::import::{ImportRowError, ImportRowOutcome, ResolvedImportRow, apply_import_row},
     store::ClientStore,
 };
 use clacks_model::ids::{QsoId, TagId};
@@ -155,10 +156,8 @@ async fn prepare(
         _ = stop.cancelled() => return Ok(None),
         bytes = tokio::fs::read(&path) => bytes?,
     };
-    let _hold = match gate.pause(stop).await {
-        Ok(hold) => hold,
-        Err(_) if stop.is_cancelled() => return Ok(None),
-        Err(error) => return Err(error),
+    let Some(_hold) = gate.pause(stop).await else {
+        return Ok(None);
     };
     let file = path
         .file_name()
@@ -167,7 +166,7 @@ async fn prepare(
     let prepare_stop = stop.clone();
     let span = tracing::Span::current();
     let subscriber = tracing::dispatcher::get_default(Clone::clone);
-    let prepared = tokio::select! {
+    let Some(prepared) = (tokio::select! {
         biased;
         _ = stop.cancelled() => return Ok(None),
         prepared = async {
@@ -185,6 +184,10 @@ async fn prepare(
                     })
                 })
             }).await?;
+            if stop.is_cancelled() {
+                snapshot.close().await?;
+                return Ok(None);
+            }
             let candidates = read_candidates(&mut snapshot, store.account_id(), &source.rows).await?;
             snapshot.close().await?;
             let stop = stop.clone();
@@ -192,6 +195,8 @@ async fn prepare(
                 PreparedImport::new(source, file, identity, tag, (settings, catalogs, candidates), &stop)
             }).await?
         } => prepared?,
+    }) else {
+        return Ok(None);
     };
     let warnings = prepared.header_warnings.len()
         + prepared
@@ -301,7 +306,17 @@ async fn apply_rows(
                         .push((number, "The saved QSO changed after preparation.".into()));
                 }
                 Err(error) => {
-                    storage_failures += 1;
+                    match error.downcast_ref::<ImportRowError>() {
+                        Some(
+                            ImportRowError::BasisKeyMismatch
+                            | ImportRowError::BasisWithoutLiveContact
+                            | ImportRowError::MembershipRemoval
+                            | ImportRowError::AssertionForAnotherContact,
+                        ) => planning_failures += 1,
+                        Some(ImportRowError::AssertionIdentityCollision) | None => {
+                            storage_failures += 1;
+                        }
+                    }
                     report.failures.push((number, error.to_string()));
                 }
             },
@@ -385,11 +400,15 @@ fn planned_effect<'a>(
     };
     let projection = &row.projection;
     let assertions = if projection.has_assertions() {
+        let context = prepared
+            .catalogs
+            .projection()
+            .context("Ordinary output profile is unavailable")?;
         projection.assertions(
             qso.id(),
             &prepared.source_identity,
             prepared.catalogs.lotw(),
-            &prepared.catalogs.projection()?,
+            &context,
         )?
     } else {
         Vec::new()

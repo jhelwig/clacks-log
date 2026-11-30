@@ -142,6 +142,7 @@ pub(crate) struct Report {
 }
 
 impl PreparedImport {
+    /// Build a review from one snapshot, or return `None` if cancelled.
     fn new(
         source: PreparedSource,
         file: String,
@@ -149,12 +150,14 @@ impl PreparedImport {
         tag: TagId,
         snapshot: (SettingsSnapshot, ReadContext, Vec<ClientRecord>),
         stop: &CancellationToken,
-    ) -> anyhow::Result<Self> {
+    ) -> anyhow::Result<Option<Self>> {
         let (settings, catalogs, records) = snapshot;
         let destination = tags(&settings)
             .remove(&tag)
             .ok_or_else(|| anyhow::anyhow!("The selected logbook is no longer available"))?;
-        let index = CandidateIndex::new(records, stop)?;
+        let Some(index) = CandidateIndex::new(records, stop)? else {
+            return Ok(None);
+        };
         let PreparedSource {
             rows,
             unsupported,
@@ -162,31 +165,31 @@ impl PreparedImport {
             header_warnings,
             metadata,
         } = source;
-        let rows = rows
-            .into_iter()
-            .map(|source| {
-                anyhow::ensure!(!stop.is_cancelled(), "Import cancelled");
-                let choices = BTreeMap::new();
-                let projection = source.resolve(&choices);
-                Ok(RowReview {
-                    source,
-                    new_id: QsoId::new(),
-                    candidates: index.candidates(&projection),
-                    projection,
-                    choices,
-                    historical_call: String::new(),
-                    fields: BTreeMap::new(),
-                    explicit_action: None,
-                })
-            })
-            .collect::<anyhow::Result<_>>()?;
+        let mut review_rows = Vec::with_capacity(rows.len());
+        for source in rows {
+            if stop.is_cancelled() {
+                return Ok(None);
+            }
+            let choices = BTreeMap::new();
+            let projection = source.resolve(&choices);
+            review_rows.push(RowReview {
+                source,
+                new_id: QsoId::new(),
+                candidates: index.candidates(&projection),
+                projection,
+                choices,
+                historical_call: String::new(),
+                fields: BTreeMap::new(),
+                explicit_action: None,
+            });
+        }
         let mut prepared = Self {
             metadata,
             header_warnings,
             terminal,
             unsupported,
             settings,
-            rows,
+            rows: review_rows,
             destination,
             file,
             tag,
@@ -196,7 +199,7 @@ impl PreparedImport {
             contention: BTreeMap::new(),
         };
         prepared.update_contention();
-        Ok(prepared)
+        Ok(Some(prepared))
     }
 
     pub fn catalogs(&self) -> &ReadContext {
