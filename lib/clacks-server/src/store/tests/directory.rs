@@ -1,7 +1,7 @@
 //! Directory lifecycle assertions through the production account store.
 
 use crate::{
-    auth::oidc::VerifiedIdentity,
+    auth::{error::AuthError, oidc::VerifiedIdentity, principal::Principal},
     config::WrappingKeyConfig,
     directory::{CredentialChange, DirectoryUpdate, DirectoryUpdateOutcome},
     secrets::keys::WrappingKeys,
@@ -85,6 +85,27 @@ async fn directory_configuration_is_account_scoped_and_stale_safe() -> anyhow::R
     )
     .await?;
     assert!(matches!(stale, DirectoryUpdateOutcome::Stale(c) if c.revision == 1));
+    let unlinked = Principal {
+        account_id: first.account_id,
+        identity_id: second.identity_id,
+    };
+    let refusal = directory::update(
+        &store,
+        &keys,
+        &unlinked,
+        DirectoryUpdate {
+            expected_revision: 1,
+            selected: None,
+            credential: CredentialChange::Keep,
+        },
+    )
+    .await
+    .expect_err("The first account's write requires a login linked to that account");
+    assert!(matches!(
+        AuthError::from_store(refusal),
+        AuthError::Conflict(message)
+            if message == "The account login changed. Sign in and restart the action."
+    ));
     let unchanged = directory::update(
         &store,
         &keys,

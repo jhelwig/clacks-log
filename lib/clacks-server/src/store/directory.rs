@@ -2,6 +2,7 @@
 
 use super::{
     AccountStore,
+    identities::IdentityError,
     rows::directory::{ConfigurationRow, MaterialRow},
 };
 use crate::{
@@ -173,10 +174,7 @@ async fn update_in(
     )
     .fetch_one(&mut *tx)
     .await?;
-    anyhow::ensure!(
-        authority.present,
-        "account login identity is no longer linked"
-    );
+    anyhow::ensure!(authority.present, IdentityError::LoginChanged);
     let current = configuration_in(&mut tx, account).await?;
     if current.revision != change.expected_revision {
         return Ok(DirectoryUpdateOutcome::Stale(current));
