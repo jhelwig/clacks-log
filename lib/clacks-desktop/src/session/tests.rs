@@ -46,10 +46,10 @@ impl Fixture {
             &StartupContext {
                 cwd: directory.path().into(),
                 environment: ::config::Environment::default().source(Some(Default::default())),
-                directories: AppDirectories {
+                directories: Some(AppDirectories {
                     config: directory.path().join("config"),
                     data: directory.path().join("data"),
-                },
+                }),
             },
         )?;
         let paths = WorkspacePaths::resolve(&config)?;

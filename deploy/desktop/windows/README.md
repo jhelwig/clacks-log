@@ -73,7 +73,7 @@ invoking Cargo:
 ```powershell
 $env:CLACKS_BUILD_REVISION = git rev-parse HEAD
 $env:CLACKS_BUILD_DIRTY = if (git status --porcelain) { "true" } else { "false" }
-cargo build -p clacks-log --locked
+cargo build -p clacks-log --features installed-app-defaults --locked
 ```
 
 To read command-line output from the Windows GUI executable, redirect its

@@ -78,12 +78,17 @@ or use eframe UI-state persistence for account records or operating defaults.
 
 ### 4.1. Files and discovery
 
-Use `directories::ProjectDirs` for OS-conventional paths. The engineering default
-is an empty qualifier/organization and application name `Clacks Log`; use
-`data_local_dir()/workspace` for the default workspace and
-`config_dir()/config.toml` for configuration. This respects Windows local data
-versus roaming configuration and Linux configuration/data conventions. Do not
-substitute the current directory when OS directory discovery fails.
+Desktop packages enable the `installed-app-defaults` Cargo feature. With
+that feature, use `directories::ProjectDirs` with an empty qualifier and
+organization and application name `Clacks Log`. The default workspace is
+`data_local_dir()/workspace` and the default configuration is
+`config_dir()/config.toml`. This respects Windows local data versus roaming
+configuration and Linux configuration/data conventions. OS directory
+discovery failure stops startup.
+
+Ordinary development builds select a workspace from `--workspace` or from
+the file explicitly supplied by `--config`. They have no installed workspace
+or configuration fallback.
 
 A workspace path denotes a directory containing `workspace.sqlite`, the separate
 `instance.lock` coordination file and its `logs` directory. SQLite owns its normal

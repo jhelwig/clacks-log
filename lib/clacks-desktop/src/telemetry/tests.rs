@@ -106,13 +106,14 @@ fn child_entry() -> anyhow::Result<()> {
     }
 
     let mut values = ::config::Map::new();
+    let config_directory = directory.path().join("config");
     let mut env = StartupContext {
         cwd: directory.path().into(),
         environment: ::config::Environment::default(),
-        directories: AppDirectories {
-            config: directory.path().join("config"),
+        directories: Some(AppDirectories {
+            config: config_directory.clone(),
             data: directory.path().join("data"),
-        },
+        }),
     };
 
     let endpoint = collector
@@ -178,9 +179,9 @@ fn child_entry() -> anyhow::Result<()> {
     }
 
     if case == "headers-file" {
-        std::fs::create_dir_all(&env.directories.config)?;
+        std::fs::create_dir_all(&config_directory)?;
         std::fs::write(
-            env.directories.config.join("config.toml"),
+            config_directory.join("config.toml"),
             "[telemetry]\nheaders = { authorization = \"Bearer abc%2Fdef\" }\n",
         )?;
     }

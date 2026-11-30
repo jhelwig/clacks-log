@@ -113,7 +113,8 @@ From the repository root, the basic build and notice commands are:
 cargo fetch --locked
 MACOSX_DEPLOYMENT_TARGET=26.0 SQLX_OFFLINE=true \
 LEPTOS_OUTPUT_NAME=clacks-web \
-  cargo build -p clacks-log --release --target aarch64-apple-darwin \
+  cargo build -p clacks-log --release --features installed-app-defaults \
+  --target aarch64-apple-darwin \
   --locked --offline
 cargo build -p clacks-desktop-package --locked --offline
 mkdir -p target/macos-package

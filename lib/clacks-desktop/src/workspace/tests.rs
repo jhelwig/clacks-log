@@ -10,10 +10,10 @@ fn workspace_override_creates_only_the_directory() -> anyhow::Result<()> {
     let environment = StartupContext {
         cwd: directory.path().into(),
         environment: ::config::Environment::default().source(Some(Default::default())),
-        directories: AppDirectories {
+        directories: Some(AppDirectories {
             config: directory.path().join("config"),
             data: directory.path().join("data"),
-        },
+        }),
     };
 
     let config = crate::config::resolve(
@@ -56,10 +56,10 @@ fn symlink_workspace_aliases_have_one_canonical_directory() -> anyhow::Result<()
     let environment = StartupContext {
         cwd: directory.path().into(),
         environment: ::config::Environment::default().source(Some(Default::default())),
-        directories: AppDirectories {
+        directories: Some(AppDirectories {
             config: directory.path().join("config"),
             data: directory.path().join("data"),
-        },
+        }),
     };
     let first = crate::config::resolve(
         Cli::try_parse_from(["clacks-log", "--workspace", "target"])?,
