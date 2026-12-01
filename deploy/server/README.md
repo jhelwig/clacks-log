@@ -340,10 +340,12 @@ tag packaging is independent of server deployment.
 
 The deployment runner needs GitHub CLI (`gh`), SSH, curl, and passwordless sudo
 for the official Tailscale action. The workflow checks those prerequisites before
-using deployment secrets. The action establishes a temporary network connection
-for the job and removes it afterward. Temporary SSH key files are removed in an
-`always()` step. Runner provisioning and network administration are maintained
-separately from this repository.
+using deployment secrets. It stages the Tailscale OAuth secret in a temporary
+`0600` file and passes the file path to the action. An `always()` step removes
+the file after the connection attempt. The action removes the temporary network
+connection at the end of the job, and the workflow removes the temporary SSH key
+files in a separate `always()` step. Runner provisioning and network
+administration are maintained separately from this repository.
 
 Successful main push builds trigger production deployment automatically, without
 an activation variable. Complete the infrastructure and credential setup before
@@ -355,8 +357,7 @@ merging workflow changes into main. Configure the GitHub environment
 | Secret | `CLACKS_DOKKU_HOST` | Deployment SSH hostname; keep deployment-specific addresses out of committed files and public logs |
 | Secret | `CLACKS_DOKKU_PORT` | Deployment SSH port |
 | Secret | `CLACKS_DOKKU_SSH_KEY` | Dedicated private Ed25519 deployment key whose public half permits only the required deployment commands |
-| Secret | `CLACKS_TS_OAUTH_CLIENT_ID` | Separate Tailscale deployment OAuth client ID |
-| Secret | `CLACKS_TS_OAUTH_SECRET` | That client's secret, limited to creating auth keys for `tag:clacks-deploy` |
+| Secret | `CLACKS_TS_OAUTH_SECRET` | Dedicated Tailscale OAuth client secret with Auth Keys: Write scoped to `tag:clacks-deploy`. Store the value as issued. The workflow adds the ephemeral and preauthorized enrollment options. |
 | Variable | `CLACKS_DOKKU_KNOWN_HOSTS` | Verified container host public key, prefixed by `clacks-dokku-production`, for example `clacks-dokku-production ssh-ed25519 PUBLIC_HOST_KEY_BASE64` |
 
 Limit the production environment's deployment branch policy to `main`. For
