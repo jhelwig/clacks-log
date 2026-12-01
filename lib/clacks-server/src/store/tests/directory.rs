@@ -7,8 +7,11 @@ use crate::{
     secrets::keys::WrappingKeys,
     store::{AccountStore, directory},
 };
-use clacks_model::directory::values::DirectoryProvider;
-use clacks_sync::protocol::directory::DirectoryLogin;
+use clacks_model::{
+    directory::values::{DirectoryLogin, DirectoryProvider},
+    ids::{AccountId, DirectoryMaterialId},
+};
+use clacks_sync::protocol::directory::DirectoryMaterial;
 use jiff::SignedDuration;
 use sqlx::postgres::PgPoolOptions;
 
@@ -50,41 +53,41 @@ async fn directory_configuration_is_account_scoped_and_stale_safe() -> anyhow::R
         active: wrapping_id.clone(),
         files: [(wrapping_id.clone(), keyfile.clone())].into(),
     })?;
-    let changed = directory::update(
-        &store,
-        &keys,
-        first,
-        DirectoryUpdate {
-            expected_revision: 0,
-            selected: Some(DirectoryProvider::Qrz),
-            credential: CredentialChange::Replace {
-                provider: DirectoryProvider::Qrz,
-                login: DirectoryLogin {
-                    username: "fixture-user".into(),
-                    password: "directory-test-secret".into(),
-                },
-            },
-        },
-    )
-    .await?;
-    let DirectoryUpdateOutcome::Committed(configuration) = changed else {
-        anyhow::bail!("replacement not committed");
-    };
-    assert_eq!(configuration.revision, 1);
-    assert!(configuration.configured.contains(&DirectoryProvider::Qrz));
-    assert_eq!(directory::load(&store, second).await?.revision, 0);
-    let stale = directory::update(
-        &store,
-        &keys,
-        first,
-        DirectoryUpdate {
-            expected_revision: 0,
-            selected: None,
-            credential: CredentialChange::Keep,
-        },
-    )
-    .await?;
-    assert!(matches!(stale, DirectoryUpdateOutcome::Stale(c) if c.revision == 1));
+    seed_legacy(&pool, first.account_id, &keys).await?;
+    let migrated = directory::setup(&store, &keys, first).await?;
+    assert!(
+        migrated.version.is_some(),
+        "first settings access must install an ordinary accepted record"
+    );
+    assert_eq!(
+        migrated.configuration.selected,
+        Some(DirectoryProvider::HamQth)
+    );
+    assert_eq!(migrated.usernames[&DirectoryProvider::Qrz], "legacy-qrz");
+    assert_eq!(
+        migrated.usernames[&DirectoryProvider::HamQth],
+        "legacy-hamqth"
+    );
+    assert!(
+        directory::setup(&store, &keys, second)
+            .await?
+            .version
+            .is_none()
+    );
+    let directory::CurrentSettings { version, settings } =
+        directory::current(&mut *pool.acquire().await?, first.account_id, &keys).await?;
+    assert_eq!(version, migrated.version);
+    assert_eq!(
+        settings.qrz.as_ref().map(|value| value.password.as_str()),
+        Some("legacy-qrz-secret"),
+    );
+    assert_eq!(
+        settings
+            .hamqth
+            .as_ref()
+            .map(|value| value.password.as_str()),
+        Some("legacy-hamqth-secret"),
+    );
     let unlinked = Principal {
         account_id: first.account_id,
         identity_id: second.identity_id,
@@ -94,7 +97,7 @@ async fn directory_configuration_is_account_scoped_and_stale_safe() -> anyhow::R
         &keys,
         &unlinked,
         DirectoryUpdate {
-            expected_revision: 1,
+            expected_revision: migrated.version.clone(),
             selected: None,
             credential: CredentialChange::Keep,
         },
@@ -106,54 +109,58 @@ async fn directory_configuration_is_account_scoped_and_stale_safe() -> anyhow::R
         AuthError::Conflict(message)
             if message == "The account login changed. Sign in and restart the action."
     ));
-    let unchanged = directory::update(
+
+    let outcome = directory::update_preserving_selection(
         &store,
         &keys,
         first,
         DirectoryUpdate {
-            expected_revision: 1,
-            selected: Some(DirectoryProvider::Qrz),
-            credential: CredentialChange::Keep,
-        },
-    )
-    .await?;
-    assert!(matches!(unchanged, DirectoryUpdateOutcome::Unchanged(c) if c.revision == 1));
-    let old = directory::material(
-        &mut *pool.acquire().await?,
-        &keys,
-        first.account_id,
-        DirectoryProvider::Qrz,
-    )
-    .await?
-    .unwrap();
-    directory::update(
-        &store,
-        &keys,
-        first,
-        DirectoryUpdate {
-            expected_revision: 1,
-            selected: Some(DirectoryProvider::Qrz),
-            credential: CredentialChange::Replace {
+            expected_revision: migrated.version.clone(),
+            selected: None,
+            credential: CredentialChange::Save {
                 provider: DirectoryProvider::Qrz,
-                login: DirectoryLogin {
-                    username: "fixture-user".into(),
-                    password: "replacement-secret".into(),
-                },
+                username: "renamed-user".into(),
+                password: None,
             },
         },
     )
     .await?;
-    let current = directory::material(
-        &mut *pool.acquire().await?,
+    let DirectoryUpdateOutcome::Committed(edited) = outcome else {
+        anyhow::bail!("username change did not commit");
+    };
+    assert_eq!(
+        edited.configuration.selected,
+        Some(DirectoryProvider::HamQth)
+    );
+    assert_ne!(edited.version, migrated.version);
+    let stale = directory::update(
+        &store,
         &keys,
-        first.account_id,
-        DirectoryProvider::Qrz,
+        first,
+        DirectoryUpdate {
+            expected_revision: migrated.version,
+            selected: None,
+            credential: CredentialChange::Remove {
+                provider: DirectoryProvider::Qrz,
+            },
+        },
     )
-    .await?
-    .unwrap();
-    assert_eq!(current.id, old.id);
-    assert_eq!(current.revision, 2);
-    assert_eq!(current.login.password, "replacement-secret");
+    .await?;
+    assert!(
+        matches!(stale, DirectoryUpdateOutcome::Stale(current) if current.version == edited.version)
+    );
+
+    let edited_values = directory::current(&mut *pool.acquire().await?, first.account_id, &keys)
+        .await?
+        .settings;
+    let qrz = edited_values
+        .qrz
+        .as_ref()
+        .expect("the username edit preserved the QRZ login");
+    assert_eq!(qrz.username, "renamed-user");
+    assert_eq!(qrz.password, "legacy-qrz-secret");
+    assert_eq!(edited_values.hamqth, settings.hamqth);
+
     use crate::maintenance::keys::account::{AccountRotationRequest, rotate};
     use sqlx::Connection;
     let request = AccountRotationRequest::new(first.account_id, 1, 2, 1)?;
@@ -165,19 +172,17 @@ async fn directory_configuration_is_account_scoped_and_stale_safe() -> anyhow::R
     )
     .await?;
     assert_eq!(
-        report.migrated_values, 1,
-        "rotation must include actual directory material"
+        report.migrated_values, 2,
+        "rotate both accepted payload versions without leftover legacy credentials"
     );
     assert_eq!(report.remaining_values, 0);
-    let restored = directory::material(
-        &mut *pool.acquire().await?,
-        &keys,
-        first.account_id,
-        DirectoryProvider::Qrz,
-    )
-    .await?
-    .unwrap();
-    assert_eq!(restored, current);
+    assert_eq!(
+        directory::current(&mut *pool.acquire().await?, first.account_id, &keys).await?,
+        directory::CurrentSettings {
+            version: edited.version.clone(),
+            settings: edited_values.clone(),
+        }
+    );
     let repeated = rotate(
         sqlx::PgConnection::connect(&std::env::var("CLACKS_TEST_DATABASE_URL")?).await?,
         &keys,
@@ -186,7 +191,7 @@ async fn directory_configuration_is_account_scoped_and_stale_safe() -> anyhow::R
     )
     .await?;
     assert_eq!(repeated.migrated_values, 0);
-    assert_eq!(directory::load(&store, first).await?.revision, 2);
+
     let target_file = temporary.path().join("target-key");
     std::fs::write(&target_file, [28u8; 32])?;
     let target_id = format!("{}-next", wrapping_id);
@@ -213,114 +218,302 @@ async fn directory_configuration_is_account_scoped_and_stale_safe() -> anyhow::R
         files: [(target_id, target_file)].into(),
     })?;
     assert_eq!(
-        directory::material(
-            &mut *pool.acquire().await?,
-            &keys,
-            first.account_id,
-            DirectoryProvider::Qrz
-        )
-        .await?
-        .unwrap(),
-        current
+        directory::current(&mut *pool.acquire().await?, first.account_id, &keys).await?,
+        directory::CurrentSettings {
+            version: edited.version.clone(),
+            settings: edited_values,
+        },
     );
 
-    directory::update(
+    let outcome = directory::update(
         &store,
         &keys,
         first,
         DirectoryUpdate {
-            expected_revision: 2,
-            selected: Some(DirectoryProvider::Qrz),
+            expected_revision: edited.version,
+            selected: None,
             credential: CredentialChange::Remove {
                 provider: DirectoryProvider::Qrz,
             },
         },
     )
     .await?;
-    let removed = directory::load(&store, first).await?;
-    assert_eq!(removed.revision, 3);
-    assert_eq!(removed.selected, Some(DirectoryProvider::Qrz));
-    assert!(removed.configured.is_empty());
+    let DirectoryUpdateOutcome::Committed(removed) = outcome else {
+        anyhow::bail!("removal did not commit");
+    };
+    assert_eq!(removed.configuration.selected, None);
     assert!(
-        directory::material(
-            &mut *pool.acquire().await?,
-            &keys,
-            first.account_id,
-            DirectoryProvider::Qrz
-        )
-        .await?
-        .is_none()
+        !removed
+            .configuration
+            .configured
+            .contains(&DirectoryProvider::Qrz)
+    );
+    assert!(
+        removed
+            .configuration
+            .configured
+            .contains(&DirectoryProvider::HamQth)
     );
     let unchanged = directory::update(
         &store,
         &keys,
         first,
         DirectoryUpdate {
-            expected_revision: 3,
-            selected: Some(DirectoryProvider::Qrz),
+            expected_revision: removed.version.clone(),
+            selected: None,
             credential: CredentialChange::Remove {
                 provider: DirectoryProvider::Qrz,
             },
         },
     )
     .await?;
-    assert!(matches!(unchanged, DirectoryUpdateOutcome::Unchanged(c) if c.revision == 3));
+    assert!(
+        matches!(unchanged, DirectoryUpdateOutcome::Unchanged(current) if current.version == removed.version)
+    );
+    assert_eq!(
+        directory::setup(&store, &keys, first).await?.version,
+        removed.version
+    );
+    Ok(())
+}
 
-    // Credential forms preserve selection and permit either field to change alone.
-    for (revision, username, password) in [
-        (3, "saved-user", Some("first-password")),
-        (4, "renamed-user", None),
-        (5, "renamed-user", Some("new-password")),
+/// Build legacy rows as they existed before first-access conversion.
+async fn seed_legacy(
+    pool: &sqlx::PgPool,
+    owner: AccountId,
+    keys: &WrappingKeys,
+) -> anyhow::Result<()> {
+    use crate::secrets::{
+        directory::{DirectoryContext, seal},
+        keys::active_in,
+    };
+    let mut tx = pool.begin().await?;
+    let owner_text = owner.to_string();
+    sqlx::query("SELECT account_id FROM clacks.accounts WHERE account_id = $1 FOR UPDATE")
+        .bind(&owner_text)
+        .fetch_one(&mut *tx)
+        .await?;
+    let key = active_in(&mut tx, keys, owner).await?;
+    for (provider, username, password) in [
+        (DirectoryProvider::Qrz, "legacy-qrz", "legacy-qrz-secret"),
+        (
+            DirectoryProvider::HamQth,
+            "legacy-hamqth",
+            "legacy-hamqth-secret",
+        ),
     ] {
-        let outcome = directory::update_preserving_selection(
-            &store,
-            &keys,
-            first,
-            DirectoryUpdate {
-                expected_revision: revision,
-                selected: None,
-                credential: CredentialChange::Save {
-                    provider: DirectoryProvider::Qrz,
-                    username: username.into(),
-                    password: password.map(str::to_owned),
-                },
+        let material = DirectoryMaterial {
+            id: DirectoryMaterialId::new(),
+            revision: 1,
+            login: DirectoryLogin {
+                username: username.into(),
+                password: password.into(),
             },
+        };
+        let context = DirectoryContext {
+            account: owner,
+            provider,
+            material_id: material.id,
+            material_revision: material.revision,
+        };
+        let ciphertext = seal(&key, &context, &material)?.encode();
+        sqlx::query("INSERT INTO clacks.directory_material (account_id, provider, material_id, material_revision, encrypted_envelope) VALUES ($1, $2, $3, $4, $5)")
+            .bind(&owner_text).bind(provider.as_str()).bind(material.id.to_string())
+            .bind(material.revision).bind(ciphertext)
+            .execute(&mut *tx).await?;
+    }
+    sqlx::query("INSERT INTO clacks.directory_configuration (account_id, revision, selected_provider) VALUES ($1, 3, 'hamqth')")
+        .bind(owner_text)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_negotiation_converts_legacy_before_reviewing_divergent_return() -> anyhow::Result<()>
+{
+    use super::support::synchronization::NativeAccount;
+    use crate::store::{
+        discovery::Source,
+        metadata::account,
+        synchronization::{self, context, receipt, recovery},
+    };
+    use clacks_sync::{
+        acceptance::{AcceptanceDecision, AcceptanceInput, plan_acceptance},
+        client::{LocalCounter, Preparation, preparation},
+        record::{Observation, RecordId, RecordKey, RecordState, RecordValue},
+        transfer::discovery::DiscoveryPage,
+    };
+
+    let native = NativeAccount::create().await?;
+    let owner = native.first.account;
+    let wrapping = native
+        .store
+        .wrapping
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("native fixture needs runtime wrapping keys"))?;
+    let migration = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("CLACKS_TEST_DATABASE_URL")?)
+        .await?;
+    seed_legacy(&migration, owner, wrapping).await?;
+    recovery::negotiate(&native.store, &native.first, None, &[], None).await?;
+
+    let key = RecordKey {
+        account: owner,
+        id: RecordId::DirectorySettings,
+    };
+    let mut full = Source::start(&native.store, &native.first, None).await?;
+    let baseline = full.start.source.clone();
+    let mut converted = None;
+    while let Some(page) = full.page(&native.store, &native.first, 16).await? {
+        for value in page.accepted {
+            if value.key() == key {
+                converted = Some(value);
+            }
+        }
+    }
+    let original =
+        converted.ok_or_else(|| anyhow::anyhow!("full discovery omitted converted settings"))?;
+    let RecordState::Live(RecordValue::DirectorySettings(initial)) = original.state() else {
+        anyhow::bail!("expected accepted directory settings");
+    };
+    assert_eq!(initial.selected, Some(DirectoryProvider::HamQth));
+    let mut replacement = initial.clone();
+    replacement.qrz = Some(DirectoryLogin {
+        username: "replacement".into(),
+        password: "replacement-secret".into(),
+    });
+    let mut removal = initial.clone();
+    removal.qrz = None;
+    let removed_state = RecordState::Live(RecordValue::DirectorySettings(removal));
+
+    // Build a concurrent accepted removal to exercise ordinary conflict review
+    // against the replacement. The archive scenario covers actual restore and return.
+    let change = native
+        .prepare(&native.first, key, removed_state.clone())
+        .await?;
+    let mut read = native.store.pool.acquire().await?;
+    let before = account::load(&mut read, owner).await?;
+    let interpretation = account::interpretation(&mut read, owner).await?;
+    let membership = crate::enrollment::membership::snapshot(&mut read, &before).await?;
+    drop(read);
+    let AcceptanceDecision::Commit(lost) = plan_acceptance(
+        &change,
+        &AcceptanceInput {
+            account: &before,
+            membership: &membership,
+            current: &Observation::Accepted(original),
+            references: &[],
+            destination_registry: None,
+            bindings: &[],
+        },
+        &interpretation.view(),
+    )?
+    else {
+        anyhow::bail!("the original server state must accept the removal");
+    };
+
+    let source = synchronization::checkpoint(&lost.next_account);
+    recovery::negotiate(
+        &native.store,
+        &native.first,
+        Some(&source),
+        &interpretation.baselines,
+        Some(&interpretation.lineage),
+    )
+    .await?;
+    let change = native
+        .prepare(
+            &native.second,
+            key,
+            RecordState::Live(RecordValue::DirectorySettings(replacement)),
         )
         .await?;
-        assert!(
-            matches!(outcome, DirectoryUpdateOutcome::Committed(c) if c.selected == Some(DirectoryProvider::Qrz))
-        );
-        let saved = directory::material(
-            &mut *pool.acquire().await?,
-            &keys,
-            first.account_id,
-            DirectoryProvider::Qrz,
-        )
-        .await?
-        .unwrap();
-        assert_eq!(saved.login.username, username);
-        assert_eq!(
-            saved.login.password,
-            if revision < 5 {
-                "first-password"
-            } else {
-                "new-password"
-            }
-        );
-        let setup = directory::setup(&store, &keys, first).await?;
-        assert_eq!(
-            setup
-                .usernames
-                .get(&DirectoryProvider::Qrz)
-                .map(String::as_str),
-            Some(username)
-        );
+    assert!(matches!(
+        synchronization::accept_pending(&native.store, &native.second, &change).await?,
+        AcceptanceDecision::Commit(_)
+    ));
+
+    let returned = receipt::receive(
+        &native.store,
+        &native.first,
+        &DiscoveryPage {
+            sequence: 0,
+            requirements: vec![],
+            accepted: vec![lost.accepted.clone()],
+            support: vec![],
+            baselines: interpretation.baselines,
+            boundaries: vec![],
+            units: vec![],
+        },
+    )
+    .await?;
+    assert!(returned.staged.is_empty());
+    let [review] = returned.reviews.as_slice() else {
+        anyhow::bail!("divergent replacement and removal must reach review");
+    };
+    assert_eq!(review.local, removed_state);
+    assert!(review.retained.contains(&lost.accepted));
+    let mut source = Source::start(&native.store, &native.first, None).await?;
+    let mut retained = false;
+    while let Some(page) = source.page(&native.store, &native.first, 16).await? {
+        retained |= page.support.contains(&lost.accepted);
     }
     assert!(
-        directory::setup(&store, &keys, second)
-            .await?
-            .usernames
-            .is_empty()
+        retained,
+        "the unresolved removal must be retained for review"
     );
+
+    let interpretation =
+        account::interpretation(&mut *native.store.pool.acquire().await?, owner).await?;
+    let resolved =
+        preparation::resolve_review(review, removed_state.clone(), &interpretation.view())?;
+    let Preparation::Ready { change, .. } = preparation::prepare_change(
+        &resolved,
+        native.first.actor,
+        &LocalCounter {
+            actor: native.first.actor,
+            high_water: 0,
+        },
+        &[],
+        &interpretation.view(),
+    )?
+    else {
+        anyhow::bail!("reviewed removal must be ready for ordinary publication");
+    };
+    assert!(matches!(
+        synchronization::accept_pending(&native.store, &native.first, &change).await?,
+        AcceptanceDecision::Commit(_)
+    ));
+    let mut read = native.store.pool.acquire().await?;
+    let account = account::load(&mut read, owner).await?;
+    assert!(
+        matches!(context::observation(&mut read, &account, key, Some(wrapping)).await?,
+            Observation::Accepted(value) if *value.state() == removed_state)
+    );
+    drop(read);
+
+    for after in [None, Some(&baseline)] {
+        let mut source = Source::start(&native.store, &native.second, after).await?;
+        if after.is_some() {
+            assert!(matches!(
+                source.start.mode,
+                clacks_sync::transfer::WindowMode::Incremental { .. }
+            ));
+        }
+        let mut seen = false;
+        while let Some(page) = source.page(&native.store, &native.second, 16).await? {
+            assert!(!page.support.contains(&lost.accepted));
+            for value in page.accepted {
+                if value.key() == key {
+                    assert_eq!(*value.state(), removed_state);
+                    seen = true;
+                }
+            }
+        }
+        assert!(seen, "the accepted removal must be available in discovery");
+    }
     Ok(())
 }

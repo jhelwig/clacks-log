@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO directory_settings_payload (payload_id, account, nonce, ciphertext)\nVALUES (?, ?, ?, ?)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "7a92d8df445bf75a6c4694c804daa10eb07558ebbadb93297f0c996bde1f894b"
+}

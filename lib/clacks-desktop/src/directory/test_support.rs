@@ -5,14 +5,13 @@ use axum::{
     extract::{Request, State},
     response::Response,
 };
-use clacks_model::{
-    directory::values::LookupKey, ids::DirectoryMaterialId, scalar::RecordedCallsign,
-};
-use clacks_sync::protocol::directory::{DirectoryLogin, DirectoryMaterial};
+use clacks_model::{directory::values::LookupKey, scalar::RecordedCallsign};
+use clacks_sync::protocol::directory::DirectoryLogin;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
 };
+use tokio::sync::oneshot;
 
 /// Recorded wire input excludes any production service or account.
 #[derive(Clone)]
@@ -43,10 +42,34 @@ struct FixtureState {
     /// Recorded actual inputs.
     pub(super) requests: Arc<Mutex<Vec<Captured>>>,
     /// Authored ordered outputs.
-    responses: Arc<Mutex<VecDeque<Response>>>,
+    responses: Arc<Mutex<VecDeque<Reply>>>,
+}
+
+/// A scripted fixture response, optionally gated before its headers are sent.
+enum Reply {
+    /// Send the scripted response as soon as its request is captured.
+    Ready(Response),
+    /// Keep the captured request pending until the test releases its response.
+    Held {
+        /// Status, headers, and body to send together after release.
+        response: Response,
+        /// Signal that permits this fixture to send its response.
+        release: oneshot::Receiver<()>,
+    },
 }
 
 impl Fixture {
+    /// Return the captured POST authentication body.
+    pub(crate) fn login_body(&self) -> anyhow::Result<String> {
+        self.requests
+            .lock()
+            .expect("the fixture records input before serving a response")
+            .iter()
+            .find(|request| request.method == "POST")
+            .map(|request| request.body.clone())
+            .ok_or_else(|| anyhow::anyhow!("the fixture did not receive a login"))
+    }
+
     /// Count actual QRZ lookup HTTP requests, excluding authentication.
     pub(crate) fn lookup_count(&self) -> usize {
         self.requests
@@ -66,11 +89,29 @@ impl Drop for Fixture {
 
 /// Serve finite responses; an unexpected request fails rather than authenticating by fiction.
 pub(crate) async fn fixture(responses: Vec<Response>) -> anyhow::Result<Fixture> {
+    serve(responses.into_iter().map(Reply::Ready).collect()).await
+}
+
+/// Serve the last response only after the test releases its status and body.
+pub(crate) async fn fixture_with_held_response(
+    responses: Vec<Response>,
+    held: Response,
+) -> anyhow::Result<(Fixture, oneshot::Sender<()>)> {
+    let (release, released) = oneshot::channel();
+    let mut replies: VecDeque<_> = responses.into_iter().map(Reply::Ready).collect();
+    replies.push_back(Reply::Held {
+        response: held,
+        release: released,
+    });
+    Ok((serve(replies).await?, release))
+}
+
+/// Serve authored response steps to the real provider client over loopback.
+async fn serve(responses: VecDeque<Reply>) -> anyhow::Result<Fixture> {
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
     let state = FixtureState {
         requests: requests.clone(),
-        responses: queue,
+        responses: Arc::new(Mutex::new(responses)),
     };
     let router = axum::Router::new()
         .fallback(
@@ -90,12 +131,21 @@ pub(crate) async fn fixture(responses: Vec<Response>) -> anyhow::Result<Fixture>
                     authorization,
                     body: String::from_utf8(bytes.to_vec()).unwrap(),
                 });
-                state
+                let reply = state
                     .responses
                     .lock()
                     .unwrap()
                     .pop_front()
-                    .expect("unexpected provider request")
+                    .expect("unexpected provider request");
+                match reply {
+                    Reply::Ready(response) => response,
+                    Reply::Held { response, release } => {
+                        release
+                            .await
+                            .expect("the test releases the scripted response");
+                        response
+                    }
+                }
             },
         )
         .with_state(state);
@@ -120,14 +170,10 @@ pub(crate) fn response(status: u16, body: &'static str) -> Response {
 }
 
 /// Synthetic login whose exact bytes must be form/JSON encoded only in the POST body.
-pub(crate) fn material() -> DirectoryMaterial {
-    DirectoryMaterial {
-        id: DirectoryMaterialId::new(),
-        revision: 1,
-        login: DirectoryLogin {
-            username: "fixture-user".into(),
-            password: "secret&+ sentinel".into(),
-        },
+pub(crate) fn material() -> DirectoryLogin {
+    DirectoryLogin {
+        username: "fixture-user".into(),
+        password: "secret&+ sentinel".into(),
     }
 }
 

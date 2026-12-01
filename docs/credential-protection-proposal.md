@@ -123,8 +123,8 @@ With explicit source V and target N, require checked `N = V + 1`:
 3. If N is already active and V inactive, resume that same rotation. Refuse other
    combinations; never guess a target or allocate another version on retry.
 4. In stable family/row order, migrate at most the selected batch size of receipt
-   and directory-material rows
-   referencing V. Recheck N under the account lock, authenticate/decrypt with V,
+   and directory rows referencing V, including current settings payloads and
+   any material awaiting first-access conversion. Recheck N under the account lock, authenticate/decrypt with V,
    encrypt with a fresh nonce under N and commit before reporting progress.
 5. Preserve code state, expiry, approval context, issued references and directory
    provider/material identities and revisions. Recheck
@@ -191,24 +191,17 @@ Preserve enrollment entry namespace, reference, bundle encoding and completion
 recovery. Shared native-entry construction may remain where enrollment already
 uses it; do not add directory-specific entries, probes or bundles in #13.
 
-#17 uses typed directory material, native owner/purpose validation, separate
-entries and reconnect application. Its versioned directory envelope binds account,
-provider, material identity and revision as authenticated data. Account-authorized
-configuration changes lock the account and select the active key in the same
-transaction; selection-only/removal/read operations do not create account keys.
-The complete directory configuration and optional material occupy one protected
-native value at a fixed workspace-local entry name. SQLite retains that locator
-only; updates use native add/update without a second installation commit or
-superseded entries. Explicit local retry uses the retained current delivery and
-does not require reconnecting. Failure retains the last usable configuration. Restored
-lower/reused configuration revisions are not replica clocks: current connection
-and complete delivery ownership determine application. Both protected families
-participate in reference reporting and bounded account rotation; report totals
-are `migrated_values`/`remaining_values`.
+Callsign lookup settings use ordinary account record sync. The server
+authenticates the settings payload's account, purpose, and immutable payload
+identity in the account-key envelope. Web writes and first-access conversion
+run under the account lock. Rotation and reference reporting include all
+protected settings payloads and any legacy material awaiting conversion.
+The desktop stores encrypted settings payloads with their record roles in
+SQLite. A separate native entry holds the workspace key.
 
-macOS enrollment and directory secrets use Apple's Data Protection Keychain,
-with local app-specific storage and default When Unlocked access. No legacy
-migration/fallback, iCloud synchronization or user-presence restriction is added.
+macOS enrollment credentials and workspace payload keys use Apple's Data Protection Keychain,
+with local app-specific storage and default When Unlocked access. Native protection uses local storage without iCloud synchronization or a
+user-presence requirement.
 The signed application/test bundle needs profile-authorized access; see the
 [native guide](../lib/clacks-desktop/README.md#native-credential-integration).
 

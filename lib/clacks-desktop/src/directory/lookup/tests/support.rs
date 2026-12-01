@@ -29,7 +29,7 @@ impl Service {
     ) -> anyhow::Result<Self> {
         let selected = Selected {
             origin: Arc::new(()),
-            material: material(),
+            credentials: material(),
             provider: clacks_model::directory::values::DirectoryProvider::Qrz,
             session: ProviderSession::Qrz(QrzSession::new(
                 providers::client()?,
@@ -41,8 +41,6 @@ impl Service {
         };
         let (client, runtime) = LookupRuntime::with_selection(
             store.clone(),
-            watch::channel(None).1,
-            watch::channel(None).1,
             Default::default(),
             Ok(Some(selected.clone())),
         );
@@ -88,7 +86,7 @@ pub(crate) fn configure_client(client: &LookupClient, endpoint: url::Url) -> any
     let replacement = material();
     client.inner.state.lock().unwrap().selected = Ok(Some(Selected {
         origin: Arc::new(()),
-        material: replacement.clone(),
+        credentials: replacement.clone(),
         provider: clacks_model::directory::values::DirectoryProvider::Qrz,
         session: ProviderSession::Qrz(QrzSession::new(providers::client()?, endpoint, replacement)),
         paused: false,

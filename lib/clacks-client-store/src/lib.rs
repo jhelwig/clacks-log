@@ -7,6 +7,7 @@ pub mod error;
 pub mod identity;
 pub mod logbooks;
 pub mod operating;
+pub mod protected;
 pub mod read;
 pub mod retention;
 pub mod save;

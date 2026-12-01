@@ -91,113 +91,123 @@ impl Source {
         store: &ClientStore,
         limit: u16,
     ) -> anyhow::Result<Option<DiscoveryPage>> {
-        anyhow::ensure!(!self.ended && limit > 0, "invalid source read");
-        let mut transaction = store.pool.begin().await?;
-        let evidence = crate::synchronization::evidence(&mut transaction, store.account).await?;
-        if let Some(start) = &self.start {
-            let target =
-                clacks_sync::transfer::discovery::target_coverage(&start.source, &evidence.view())?;
-            let current = lineage::current_checkpoint(&mut transaction, store.account)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("completed source disappeared"))?;
-            anyhow::ensure!(
-                target.entries().all(|(timeline, revision)| current
-                    .coverage
-                    .covers(clacks_sync::record::Position { timeline, revision })),
-                "source coverage no longer available"
-            );
-        }
-        let covered = match &self.inventory {
-            Inventory::Completed => "[]".to_owned(),
-            Inventory::Known { covered } => serde_json::to_string(covered)?,
-        };
-        let mut accepted = Vec::new();
-        let mut support = Vec::new();
-        let mut requirements = Vec::new();
-        for row in sqlx::query_file!(
-            "sql/discovery/full.sql",
-            store.account.to_string(),
-            !matches!(self.inventory, Inventory::Completed),
-            self.kind,
-            self.id,
-            i64::from(limit),
-            covered
-        )
-        .fetch_all(&mut *transaction)
-        .await?
-        {
-            let key = clacks_sync::record::RecordKey {
-                account: store.account,
-                id: crate::payload::record_id(&row.kind, &row.record_id)?,
-            };
-            if let Some(local) = client::load(&mut transaction, key).await? {
-                let fields = local.into_fields();
-                if let clacks_sync::record::Observation::Accepted(value) = fields.latest {
-                    requirements.push(RecordRequirement {
-                        key,
-                        stamp: value.stamp.clone(),
-                        deleted: matches!(value.state(), clacks_sync::record::RecordState::Deleted),
-                    });
-                    accepted.push(value);
+        store
+            .key_access
+            .scope(async {
+                anyhow::ensure!(!self.ended && limit > 0, "invalid source read");
+                let mut transaction = store.pool.begin().await?;
+                let evidence = crate::synchronization::evidence(&mut transaction, store.account).await?;
+                if let Some(start) = &self.start {
+                    let target =
+                        clacks_sync::transfer::discovery::target_coverage(&start.source, &evidence.view())?;
+                    let current = lineage::current_checkpoint(&mut transaction, store.account)
+                        .await?
+                        .ok_or_else(|| anyhow::anyhow!("completed source disappeared"))?;
+                    anyhow::ensure!(
+                        target.entries().all(|(timeline, revision)| current
+                            .coverage
+                            .covers(clacks_sync::record::Position { timeline, revision })),
+                        "source coverage no longer available"
+                    );
                 }
-                support.extend(fields.retained);
-            }
-            if !matches!(self.inventory, Inventory::Completed) {
-                for staged in sqlx::query_file!(
-                    "sql/discovery/staged.sql",
+                let covered = match &self.inventory {
+                    Inventory::Completed => "[]".to_owned(),
+                    Inventory::Known { covered } => serde_json::to_string(covered)?,
+                };
+                let mut accepted = Vec::new();
+                let mut support = Vec::new();
+                let mut requirements = Vec::new();
+                let mut next_position = None;
+                for row in sqlx::query_file!(
+                    "sql/discovery/full.sql",
                     store.account.to_string(),
-                    row.kind,
-                    row.record_id
+                    !matches!(self.inventory, Inventory::Completed),
+                    self.kind,
+                    self.id,
+                    i64::from(limit),
+                    covered
                 )
                 .fetch_all(&mut *transaction)
                 .await?
                 {
-                    let value = client::observation::load_envelope(
-                        &mut transaction,
-                        key,
-                        staged.envelope_id,
-                    )
-                    .await?;
-                    if !accepted.contains(&value) && !support.contains(&value) {
-                        support.push(value);
+                    let key = clacks_sync::record::RecordKey {
+                        account: store.account,
+                        id: crate::payload::record_id(&row.kind, &row.record_id)?,
+                    };
+                    if let Some(local) = client::load(&mut transaction, key).await? {
+                        let fields = local.into_fields();
+                        if let clacks_sync::record::Observation::Accepted(value) = fields.latest {
+                            requirements.push(RecordRequirement {
+                                key,
+                                stamp: value.stamp.clone(),
+                                deleted: matches!(value.state(), clacks_sync::record::RecordState::Deleted),
+                            });
+                            accepted.push(value);
+                        }
+                        support.extend(fields.retained);
                     }
+                    if !matches!(self.inventory, Inventory::Completed) {
+                        for staged in sqlx::query_file!(
+                            "sql/discovery/staged.sql",
+                            store.account.to_string(),
+                            row.kind,
+                            row.record_id
+                        )
+                        .fetch_all(&mut *transaction)
+                        .await?
+                        {
+                            let value = client::observation::load_envelope(
+                                &mut transaction,
+                                key,
+                                staged.envelope_id,
+                            )
+                            .await?;
+                            if !accepted.contains(&value) && !support.contains(&value) {
+                                support.push(value);
+                            }
+                        }
+                    }
+                    next_position = Some((row.kind, row.record_id));
                 }
-            }
-            self.kind = row.kind;
-            self.id = row.record_id;
-        }
-        if accepted.is_empty()
-            && support.is_empty()
-            && (self.sequence > 0 || !matches!(self.inventory, Inventory::Completed))
-        {
-            transaction.commit().await?;
-            self.ended = true;
-            return Ok(None);
-        }
-        let units = support::complete(
-            &mut transaction,
-            store.account,
-            &mut accepted,
-            &mut support,
-            matches!(self.inventory, Inventory::Completed),
-        )
-        .await?;
-        let page = DiscoveryPage {
-            sequence: self.sequence,
-            requirements,
-            accepted,
-            support,
-            baselines: evidence.baselines,
-            boundaries: evidence.lineage.boundaries().to_vec(),
-            units,
-        };
-        transaction.commit().await?;
-        self.sequence = self
-            .sequence
-            .checked_add(1)
-            .ok_or_else(|| anyhow::anyhow!("source sequence exhausted"))?;
-        tracing::debug!(event="sync.discovery.page", account_id=%store.account, sequence=page.sequence, accepted=page.accepted.len(), support=page.support.len(), requirements=page.requirements.len(), units=page.units.len());
-        Ok(Some(page))
+                if accepted.is_empty()
+                    && support.is_empty()
+                    && (self.sequence > 0 || !matches!(self.inventory, Inventory::Completed))
+                {
+                    transaction.commit().await?;
+                    self.ended = true;
+                    return Ok(None);
+                }
+                let units = support::complete(
+                    &mut transaction,
+                    store.account,
+                    &mut accepted,
+                    &mut support,
+                    matches!(self.inventory, Inventory::Completed),
+                )
+                .await?;
+                let page = DiscoveryPage {
+                    sequence: self.sequence,
+                    requirements,
+                    accepted,
+                    support,
+                    baselines: evidence.baselines,
+                    boundaries: evidence.lineage.boundaries().to_vec(),
+                    units,
+                };
+                let next_sequence = self
+                    .sequence
+                    .checked_add(1)
+                    .ok_or_else(|| anyhow::anyhow!("source sequence exhausted"))?;
+                transaction.commit().await?;
+                if let Some((kind, id)) = next_position {
+                    self.kind = kind;
+                    self.id = id;
+                }
+                self.sequence = next_sequence;
+                tracing::debug!(event="sync.discovery.page", account_id=%store.account, sequence=page.sequence, accepted=page.accepted.len(), support=page.support.len(), requirements=page.requirements.len(), units=page.units.len());
+                Ok(Some(page))
+            })
+            .await
     }
 
     /// Certify complete traversal only when this source has genuine previously completed coverage.

@@ -1,6 +1,5 @@
 //! Two real desktop sessions exchanging actual account state over authenticated WebSockets.
 
-use super::DirectoryEntry;
 use crate::enrollment::tests::support::{NativeEntry, Server};
 use crate::{
     enrollment::credentials,
@@ -99,7 +98,6 @@ async fn sessions_pause_catch_up_and_resolve_offline_work() -> anyhow::Result<()
 
         let mut first = session::tests::Fixture::new()?;
         let mut second = session::tests::Fixture::new()?;
-        let mut directory_entries = Vec::new();
         for (fixture, binding) in [(&first, first_binding), (&second, &second_binding)] {
             let store = ClientStore::create(
                 &fixture.resources.paths.database,
@@ -108,9 +106,6 @@ async fn sessions_pause_catch_up_and_resolve_offline_work() -> anyhow::Result<()
             )
             .await?;
             identity::bind(&store, None, binding.clone()).await?;
-            directory_entries.push(DirectoryEntry(
-                clacks_client_store::directory::installation::reference(&store).await?,
-            ));
             store.close().await?;
         }
 
@@ -148,9 +143,9 @@ async fn sessions_pause_catch_up_and_resolve_offline_work() -> anyhow::Result<()
             action(
                 &first.settings,
                 SettingsAction::Contacts(ContactAction::Save {
-                    directory: None,
                     expected: None,
                     next: Box::new(qso.clone()),
+                    directory: None,
                 })
             )
             .await?,
@@ -188,9 +183,9 @@ async fn sessions_pause_catch_up_and_resolve_offline_work() -> anyhow::Result<()
             action(
                 &first.settings,
                 SettingsAction::Contacts(ContactAction::Save {
-                    directory: None,
                     expected: None,
-                    next: Box::new(local.try_into()?)
+                    next: Box::new(local.try_into()?),
+                    directory: None,
                 })
             )
             .await?,
@@ -205,9 +200,9 @@ async fn sessions_pause_catch_up_and_resolve_offline_work() -> anyhow::Result<()
             action(
                 &second.settings,
                 SettingsAction::Contacts(ContactAction::Save {
-                    directory: None,
                     expected: Some(Box::new(received)),
-                    next: Box::new(corrected.clone())
+                    next: Box::new(corrected.clone()),
+                    directory: None,
                 })
             )
             .await?,
@@ -321,9 +316,9 @@ async fn sessions_pause_catch_up_and_resolve_offline_work() -> anyhow::Result<()
             action(
                 &first.settings,
                 SettingsAction::Contacts(ContactAction::Save {
-                    directory: None,
                     expected: Some(Box::new(expected)),
-                    next: Box::new(fields.try_into()?)
+                    next: Box::new(fields.try_into()?),
+                    directory: None,
                 })
             )
             .await?,
@@ -453,9 +448,9 @@ async fn sessions_pause_catch_up_and_resolve_offline_work() -> anyhow::Result<()
             matches!(
                 state,
                 session::SessionStatus::Ready {
-                    synchronization: crate::synchronization::Status::Failed(message),
+                    synchronization: crate::synchronization::Status::Failed(crate::synchronization::SyncFailure::Exchange(cause)),
                     ..
-                } if message == "Client authorization is no longer valid. Reauthorize this client if needed."
+                } if cause.downcast_ref::<crate::synchronization::ServerFailure>().is_some_and(|failure| failure.kind == clacks_sync::protocol::messages::FailureKind::Unauthorized)
             )
         })
         .await?;
@@ -477,9 +472,9 @@ async fn sessions_pause_catch_up_and_resolve_offline_work() -> anyhow::Result<()
             action(
                 &first.settings,
                 SettingsAction::Contacts(ContactAction::Save {
-                    directory: None,
                     expected: Some(Box::new(expected)),
-                    next: Box::new(fields.try_into()?)
+                    next: Box::new(fields.try_into()?),
+                    directory: None,
                 })
             )
             .await?,

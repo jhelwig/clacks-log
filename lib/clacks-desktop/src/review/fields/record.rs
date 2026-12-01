@@ -1,8 +1,11 @@
 //! Concrete editable native record fields, independent of active operating copies.
 
-use super::{EquipmentField, FieldId, ProfileField, StationField, TagField, station};
+use super::{
+    DirectoryField, EquipmentField, FieldId, ProfileField, StationField, TagField, station,
+};
 use crate::{operating::optional, review::input::FieldInput};
 use clacks_model::{
+    directory::values::{DirectoryLogin, DirectoryProvider, DirectorySettings},
     group::DefinitionSet,
     profile::{EquipmentConfigurationFields, SavedLocationProfileFields},
     reference::StationSide,
@@ -20,6 +23,8 @@ pub(crate) enum NativeFields {
     Equipment(EquipmentConfigurationFields),
     /// Named-tag facts.
     Tag(LogbookTag),
+    /// Callsign lookup provider and saved logins.
+    Directory(Box<DirectorySettings>),
 }
 
 impl NativeFields {
@@ -37,6 +42,9 @@ impl NativeFields {
                 Self::Equipment(value.clone().into_fields())
             }
             RecordState::Live(RecordValue::Tag(value)) => Self::Tag(value.as_ref().clone()),
+            RecordState::Live(RecordValue::DirectorySettings(value)) => {
+                Self::Directory(value.clone())
+            }
             _ => anyhow::bail!("This source has no supported live editable values"),
         })
     }
@@ -77,6 +85,14 @@ impl NativeFields {
                 .into_iter()
                 .map(FieldId::Tag)
                 .collect(),
+            Self::Directory(_) => [
+                DirectoryField::Provider,
+                DirectoryField::Qrz,
+                DirectoryField::HamQth,
+            ]
+            .into_iter()
+            .map(FieldId::Directory)
+            .collect(),
         }
     }
 
@@ -110,6 +126,13 @@ impl NativeFields {
                 TagField::Lotw => to.automatic_upload.lotw = from.automatic_upload.lotw,
                 TagField::Qrz => to.automatic_upload.qrz = from.automatic_upload.qrz,
             },
+            (Self::Directory(to), Self::Directory(from), FieldId::Directory(field)) => {
+                match field {
+                    DirectoryField::Provider => to.selected = from.selected,
+                    DirectoryField::Qrz => to.qrz.clone_from(&from.qrz),
+                    DirectoryField::HamQth => to.hamqth.clone_from(&from.hamqth),
+                }
+            }
             _ => anyhow::bail!("Field and source record do not match"),
         }
         Ok(())
@@ -138,6 +161,11 @@ impl NativeFields {
                 TagField::Name => a.name == b.name,
                 TagField::Lotw => a.automatic_upload.lotw == b.automatic_upload.lotw,
                 TagField::Qrz => a.automatic_upload.qrz == b.automatic_upload.qrz,
+            },
+            (Self::Directory(a), Self::Directory(b), FieldId::Directory(field)) => match field {
+                DirectoryField::Provider => a.selected == b.selected,
+                DirectoryField::Qrz => a.qrz == b.qrz,
+                DirectoryField::HamQth => a.hamqth == b.hamqth,
             },
             _ => false,
         }
@@ -184,6 +212,24 @@ impl NativeFields {
                     value: value.automatic_upload.qrz,
                 },
             },
+            (Self::Directory(value), FieldId::Directory(field)) => {
+                let login_caption = |login: Option<&DirectoryLogin>| match login {
+                    Some(login) => format!("{} · Saved login", login.username),
+                    None => "No saved login".into(),
+                };
+                FieldInput::DirectoryDisplay {
+                    caption: match field {
+                        DirectoryField::Provider => match value.selected {
+                            None => "Disabled",
+                            Some(DirectoryProvider::Qrz) => "QRZ",
+                            Some(DirectoryProvider::HamQth) => "HamQTH",
+                        }
+                        .into(),
+                        DirectoryField::Qrz => login_caption(value.qrz.as_ref()),
+                        DirectoryField::HamQth => login_caption(value.hamqth.as_ref()),
+                    },
+                }
+            }
             _ => anyhow::bail!("Field does not belong to this record"),
         })
     }
@@ -259,6 +305,10 @@ impl NativeFields {
                     "Logbook name cannot be blank"
                 );
                 RecordValue::Tag(Box::new(value))
+            }
+            Self::Directory(value) => {
+                value.validate()?;
+                RecordValue::DirectorySettings(value)
             }
         }))
     }

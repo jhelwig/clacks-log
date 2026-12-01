@@ -47,3 +47,5 @@ mod directory_snapshots;
 mod resolution;
 
 mod ws_suite;
+
+mod directory_settings;

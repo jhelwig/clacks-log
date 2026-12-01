@@ -65,6 +65,7 @@ impl Fixture {
         let (settings_basis, basis) = watch::channel(None);
         let (lookup_output, lookup) = watch::channel(None);
         let resources = SessionResources {
+            workspace_keys: std::sync::Arc::new(crate::credentials::WorkspaceKeys),
             geography: watch::channel(Default::default()).0,
             geography_bundle: None,
             ws_suite: crate::ws_suite::Outputs {
@@ -74,11 +75,6 @@ impl Fixture {
             },
             lookup: lookup_output,
             contact_changes: tokio::sync::watch::channel(()).0,
-            directory: crate::directory::provisioning::Outputs {
-                installed: tokio::sync::watch::channel(None).0,
-                status: tokio::sync::watch::channel(Default::default()).0,
-                retry: Default::default(),
-            },
             enrollment_updates: watch::channel(Default::default()).0,
             settings_requests: requests,
             settings_updates,

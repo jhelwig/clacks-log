@@ -193,6 +193,7 @@ impl ReviewUi {
                         RecordKind::Tag,
                         RecordKind::Profile,
                         RecordKind::Equipment,
+                        RecordKind::DirectorySettings,
                     ] {
                         ui.selectable_value(&mut self.kind, Some(kind), kind_label(kind));
                     }
@@ -332,6 +333,9 @@ fn caption(
     row: &clacks_sync::client::ClientRecord,
     tags: &std::collections::BTreeMap<clacks_model::ids::TagId, String>,
 ) -> String {
+    if row.key().id == RecordId::DirectorySettings {
+        return kind_label(RecordKind::DirectorySettings).into();
+    }
     let value = row
         .working_state()
         .filter(|state| matches!(state, RecordState::Live(_)))
@@ -411,6 +415,7 @@ fn kind_label(kind: RecordKind) -> &'static str {
         RecordKind::Tag => "Logbook",
         RecordKind::Profile => "Station profile",
         RecordKind::Equipment => "Equipment",
+        RecordKind::DirectorySettings => "Callsign lookup",
         _ => "Other record",
     }
 }

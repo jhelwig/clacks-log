@@ -27,6 +27,7 @@ use sqlx::{Sqlite, Transaction};
 pub struct ReadSnapshot {
     /// Owning account for every query in this snapshot.
     account: AccountId,
+    key_access: crate::protected::KeyAccess,
     /// One checked-out connection and its ordinary SQLite read transaction.
     transaction: Transaction<'static, Sqlite>,
 }
@@ -43,6 +44,7 @@ pub async fn snapshot(store: &ClientStore) -> anyhow::Result<ReadSnapshot> {
     );
     Ok(ReadSnapshot {
         account: store.account,
+        key_access: store.key_access.clone(),
         transaction,
     })
 }
@@ -55,11 +57,15 @@ impl ReadSnapshot {
 
     /// Read complete current/shared/pending roles from this snapshot.
     pub async fn record(&mut self, key: RecordKey) -> anyhow::Result<Option<ClientRecord>> {
-        anyhow::ensure!(
-            key.account == self.account,
-            "record belongs to another account"
-        );
-        metadata::client::load(&mut self.transaction, key).await
+        self.key_access
+            .scope(async {
+                anyhow::ensure!(
+                    key.account == self.account,
+                    "record belongs to another account"
+                );
+                metadata::client::load(&mut self.transaction, key).await
+            })
+            .await
     }
 
     /// Read copied entry defaults and the complete loaded-profile baseline from this snapshot.

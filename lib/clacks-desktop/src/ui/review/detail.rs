@@ -134,6 +134,7 @@ fn show_pending(
             | clacks_sync::record::RecordId::Profile(_)
             | clacks_sync::record::RecordId::Equipment(_)
             | clacks_sync::record::RecordId::Tag(_)
+            | clacks_sync::record::RecordId::DirectorySettings
     ) {
         ui.label("There are no live field values in the current comparison.");
     } else {

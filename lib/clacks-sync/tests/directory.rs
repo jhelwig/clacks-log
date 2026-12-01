@@ -5,8 +5,8 @@ use clacks_model::{
     directory::{
         record::DirectoryRecord,
         values::{
-            DirectoryFacts, DirectoryProvider, DirectorySnapshot, DirectorySnapshotFields,
-            LookupKey,
+            DirectoryFacts, DirectoryLogin, DirectoryProvider, DirectorySettings,
+            DirectorySnapshot, DirectorySnapshotFields, LookupKey,
         },
     },
     scalar::{RecordedCallsign, UtcTimestamp},
@@ -19,6 +19,73 @@ use clacks_sync::{
     },
     record::{AcceptedRecord, Observation, RecordId, RecordKey, RecordState, RecordValue},
 };
+
+#[test]
+fn directory_settings_use_ordinary_review_for_disjoint_edits() -> anyhow::Result<()> {
+    let (_, baseline) = AccountMetadata::initialize(id(1), id(2), id(3));
+    let evidence = EvidenceView {
+        lineage: &baseline.lineage,
+        baselines: std::slice::from_ref(&baseline),
+    };
+    let key = RecordKey {
+        account: id(1),
+        id: RecordId::DirectorySettings,
+    };
+    let state = |settings| RecordState::Live(RecordValue::DirectorySettings(Box::new(settings)));
+    assert!(RecordState::Deleted.validate(key).is_err());
+    state(DirectorySettings::default()).validate(key)?;
+    let initial = DirectorySettings {
+        selected: Some(DirectoryProvider::Qrz),
+        qrz: Some(DirectoryLogin {
+            username: "directory-fixture".into(),
+            password: "fixture-password".into(),
+        }),
+        ..Default::default()
+    };
+    let original = AcceptedRecord::new(
+        key,
+        state(initial.clone()),
+        support::accepted(1, "Original").stamp,
+    )?;
+    let working = state(DirectorySettings {
+        selected: None,
+        ..initial.clone()
+    });
+    let pending = ClientRecordFields {
+        key,
+        latest: Observation::Accepted(original.clone()),
+        retained: vec![],
+        pending: Some(PendingRecord {
+            key,
+            original: OriginalBasis::Accepted(original),
+            working: working.clone(),
+            prepared: None,
+            witness: None,
+        }),
+    }
+    .try_into()?;
+    let incoming = AcceptedRecord::new(
+        key,
+        state(DirectorySettings {
+            qrz: None,
+            ..initial
+        }),
+        support::accepted(2, "Shared removal").stamp,
+    )?;
+    let update = receive_accepted(&pending, &incoming, &evidence)?;
+    let review = update.review.ok_or_else(|| {
+        anyhow::anyhow!(
+            "Concurrent provider disable and login removal should require whole-record review"
+        )
+    })?;
+    assert_eq!(
+        review.reason,
+        clacks_sync::client::ReviewReason::BothDifferent
+    );
+    assert_eq!(review.local, working);
+    assert_eq!(review.shared, Observation::Accepted(incoming));
+    Ok(())
+}
 
 /// Construct checked independent successful results, retaining their actual tuple.
 fn values(second: i64, other_key: bool) -> anyhow::Result<DirectoryRecord> {

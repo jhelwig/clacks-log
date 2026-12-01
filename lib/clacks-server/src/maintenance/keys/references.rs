@@ -30,7 +30,7 @@ pub(crate) struct VersionStatus {
     pub wrapping_key_id: String,
     /// Current values still requiring this version.
     pub receipts: u64,
-    /// Current directory material requiring this account-key version.
+    /// Legacy directory material and retained settings payloads requiring this key version.
     pub directory_values: u64,
 }
 

@@ -5,6 +5,9 @@ use clacks_model::ids::AccountId;
 /// A workspace cannot be opened or modified under the requested contract.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    /// A protected payload could not be stored or authenticated using the native workspace key.
+    #[error("protected directory settings are unavailable")]
+    ProtectedPayloadUnavailable,
     /// The file belongs to another application or has inconsistent structural data.
     #[error("invalid Clacks workspace: {detail}")]
     InvalidDatabase {

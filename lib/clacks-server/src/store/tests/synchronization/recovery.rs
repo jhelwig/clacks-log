@@ -8,7 +8,9 @@ use crate::store::{
 use clacks_model::ids::QsoId;
 use clacks_sync::{
     acceptance::{AcceptanceDecision, AcceptanceInput},
+    lineage::{BoundaryKind, Coverage, TimelineBoundary},
     record::{Observation, RecordId, RecordKey, RecordState, RecordValue},
+    service::VersionReference,
     transfer::{
         WindowMode,
         discovery::{DiscoveryEnd, DiscoveryPage, DiscoveryStart},
@@ -18,6 +20,16 @@ use clacks_sync::{
 
 #[tokio::test]
 async fn unresolved_return_does_not_certify_the_old_prefix() -> anyhow::Result<()> {
+    retires_after_resolution(false).await
+}
+
+#[tokio::test]
+async fn late_recovery_evidence_reclaims_the_covered_alternative() -> anyhow::Result<()> {
+    retires_after_resolution(true).await
+}
+
+/// Exercise the same unresolved return with either an accepted resolution or delayed evidence.
+async fn retires_after_resolution(late_evidence: bool) -> anyhow::Result<()> {
     let native = NativeAccount::create().await?;
     let base = qso(QsoId::new(), Default::default());
     let key = RecordKey {
@@ -34,7 +46,7 @@ async fn unresolved_return_does_not_certify_the_old_prefix() -> anyhow::Result<(
     let AcceptanceDecision::Commit(original) =
         synchronization::accept_pending(&native.store, &native.first, &create).await?
     else {
-        panic!("base")
+        anyhow::bail!("the initial contact should be accepted");
     };
     let mut fields = base.clone().into_fields();
     fields.comment = Some("Before restore".into());
@@ -63,7 +75,7 @@ async fn unresolved_return_does_not_certify_the_old_prefix() -> anyhow::Result<(
         &interpretation.view(),
     )?
     else {
-        panic!("pre-restore acceptance")
+        anyhow::bail!("the contact edit should be acceptable before the restore");
     };
     let source = synchronization::checkpoint(&lost.next_account);
     synchronization::recovery::negotiate(
@@ -76,17 +88,25 @@ async fn unresolved_return_does_not_certify_the_old_prefix() -> anyhow::Result<(
     .await?;
     let mut fields = base.into_fields();
     fields.comment = Some("Competing restored edit".into());
+    let restored_writer = if late_evidence {
+        // The two branches preserve the same actor's contact context, so the later coverage
+        // proof can establish ordering without inventing a previously missing client edit.
+        &native.first
+    } else {
+        &native.second
+    };
     let change = native
         .prepare(
-            &native.second,
+            restored_writer,
             key,
             RecordState::Live(RecordValue::Qso(Box::new(fields.try_into()?))),
         )
         .await?;
-    assert!(matches!(
-        synchronization::accept_pending(&native.store, &native.second, &change).await?,
-        AcceptanceDecision::Commit(_)
-    ));
+    let AcceptanceDecision::Commit(restored) =
+        synchronization::accept_pending(&native.store, restored_writer, &change).await?
+    else {
+        anyhow::bail!("the restored account should accept its competing edit");
+    };
     let start = DiscoveryStart {
         source: source.clone(),
         mode: WindowMode::Full,
@@ -124,14 +144,8 @@ async fn unresolved_return_does_not_certify_the_old_prefix() -> anyhow::Result<(
     let mut tx = native.store.pool.begin().await?;
     let after = account::load(&mut tx, key.account).await?;
     assert!(
-        !after.installed.covers(
-            source
-                .coverage
-                .entries()
-                .map(|(timeline, revision)| clacks_sync::record::Position { timeline, revision })
-                .next()
-                .unwrap()
-        )
+        !after.installed.covers(lost.accepted.stamp.accepted_at()),
+        "receiving the unresolved contact does not certify the pre-restore prefix"
     );
     tx.commit().await?;
     let mut discovery =
@@ -146,6 +160,87 @@ async fn unresolved_return_does_not_certify_the_old_prefix() -> anyhow::Result<(
     assert!(historical.contains(&lost.accepted));
     assert!(!heads.contains(&lost.accepted));
     assert!(heads.iter().any(|value| value.key() == key));
+
+    let stop = tokio_util::sync::CancellationToken::new();
+    crate::store::retention::collect(&native.store, key.account, 1, &stop).await?;
+    let mut tx = native.store.pool.begin().await?;
+    assert!(
+        synchronization::context::exact(&mut tx, &VersionReference::from(&lost.accepted), None)
+            .await?
+            .is_some(),
+        "collection must preserve the unresolved recovery alternative"
+    );
+    let mut interpretation = account::interpretation(&mut tx, key.account).await?;
+    tx.commit().await?;
+
+    if late_evidence {
+        let returned_at = lost.accepted.stamp.accepted_at();
+        interpretation.lineage.add_boundary(TimelineBoundary {
+            at: restored.accepted.stamp.accepted_at(),
+            includes: Coverage::from_entries([(returned_at.timeline, returned_at.revision)])?,
+            kind: BoundaryKind::RecoveredCoverage,
+        })?;
+        synchronization::recovery::negotiate(
+            &native.store,
+            &native.first,
+            None,
+            &[],
+            Some(&interpretation.lineage),
+        )
+        .await?;
+        assert!(
+            receipt::complete_return(
+                &native.store,
+                &native.first,
+                &registered,
+                &DiscoveryEnd { source, pages: 1 },
+            )
+            .await?,
+            "the later ordering evidence lets the same head represent the returned record"
+        );
+    } else {
+        let review = received
+            .reviews
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("the returned edit requires review"))?;
+        let clacks_sync::client::Preparation::Ready { change, .. } =
+            clacks_sync::client::preparation::prepare_change(
+                &clacks_sync::client::preparation::resolve_review(
+                    review,
+                    review.local.clone(),
+                    &interpretation.view(),
+                )?,
+                native.first.actor,
+                &clacks_sync::client::LocalCounter {
+                    actor: native.first.actor,
+                    high_water: 0,
+                },
+                &[],
+                &interpretation.view(),
+            )?
+        else {
+            anyhow::bail!("the reviewed resolution should be ready for acceptance");
+        };
+        assert!(matches!(
+            synchronization::accept_pending(&native.store, &native.first, &change).await?,
+            AcceptanceDecision::Commit(_)
+        ));
+    }
+    let mut discovery =
+        crate::store::discovery::Source::start(&native.store, &native.first, None).await?;
+    while let Some(page) = discovery.page(&native.store, &native.first, 64).await? {
+        assert!(!page.support.contains(&lost.accepted));
+    }
+
+    crate::store::retention::collect(&native.store, key.account, 1, &stop).await?;
+    let mut tx = native.store.pool.begin().await?;
+    assert!(
+        synchronization::context::exact(&mut tx, &VersionReference::from(&lost.accepted), None)
+            .await?
+            .is_none(),
+        "covered recovery evidence without an exact dependency is reclaimable"
+    );
+    tx.commit().await?;
 
     Ok(())
 }
@@ -206,7 +301,7 @@ async fn accepted_tail_witness_forks_without_certifying_its_prefix() -> anyhow::
     assert_ne!(restored.head.timeline, before.head.timeline);
     assert!(!restored.installed.covers(lost.accepted.stamp.accepted_at()));
     assert!(
-        matches!(synchronization::context::observation(&mut tx, &restored, key).await?, Observation::Accepted(value) if value == lost.accepted)
+        matches!(synchronization::context::observation(&mut tx, &restored, key, None).await?, Observation::Accepted(value) if value == lost.accepted)
     );
     tx.commit().await?;
     for _ in 0..4 {
@@ -385,7 +480,6 @@ async fn exact_historical_support_does_not_replace_deleted_current_heads() -> an
         }))),
     )
     .await?;
-
     let mut read = native.store.pool.begin().await?;
     let interpretation =
         crate::store::metadata::account::interpretation(&mut read, native.first.account).await?;
@@ -424,10 +518,10 @@ async fn exact_historical_support_does_not_replace_deleted_current_heads() -> an
 
     let current = account::load(&mut read, native.first.account).await?;
     assert!(
-        matches!(synchronization::context::observation(&mut read, &current, deleted_association.key()).await?, Observation::Accepted(value) if value == deleted_association)
+        matches!(synchronization::context::observation(&mut read, &current, deleted_association.key(), None).await?, Observation::Accepted(value) if value == deleted_association)
     );
     assert!(
-        matches!(synchronization::context::observation(&mut read, &current, qso_key).await?, Observation::Accepted(value) if matches!(value.state(), RecordState::Deleted))
+        matches!(synchronization::context::observation(&mut read, &current, qso_key, None).await?, Observation::Accepted(value) if matches!(value.state(), RecordState::Deleted))
     );
     read.commit().await?;
 
@@ -466,20 +560,29 @@ async fn exact_historical_support_does_not_replace_deleted_current_heads() -> an
 
     let mut read = native.store.pool.acquire().await?;
     assert!(
-        crate::store::synchronization::context::exact(&mut read, &VersionReference::from(&control))
-            .await?
-            .is_none(),
+        crate::store::synchronization::context::exact(
+            &mut read,
+            &VersionReference::from(&control),
+            None
+        )
+        .await?
+        .is_none(),
         "obsolete coordination snapshots are not distinct immutable evidence"
-    );
-    assert!(
-        crate::store::synchronization::context::exact(&mut read, &VersionReference::from(&old_qso))
-            .await?
-            .is_none()
     );
     assert!(
         crate::store::synchronization::context::exact(
             &mut read,
-            &VersionReference::from(&old_association)
+            &VersionReference::from(&old_qso),
+            None
+        )
+        .await?
+        .is_none()
+    );
+    assert!(
+        crate::store::synchronization::context::exact(
+            &mut read,
+            &VersionReference::from(&old_association),
+            None
         )
         .await?
         .is_some()

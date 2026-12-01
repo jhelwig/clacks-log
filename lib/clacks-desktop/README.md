@@ -671,23 +671,27 @@ explicit temporary workspace arguments. Do not read UI state after quitting if
 the automation API can relaunch the app without those arguments; verify process
 exit through its owning runner instead.
 
-Directory provisioning uses this same adapter with its own namespace and one
-complete configuration/login bundle checked against deployment and account.
-The workspace allocates a fixed native entry name once in `local_state`;
-replacement and removal update that protected value directly, without a SQLite
-installation commit or obsolete entries. **Retry directory storage** retries
-local reads and the retained current delivery without reconnecting or changing
-enrollment. Native access failure retains the last usable runtime configuration.
-Directory replacement/removal preserves enrollment entries. Configuration is
-received on the authenticated connection independently from record checkpoints;
-the last installed material remains usable during sync outages. Shared lookup
-dispatch watches actual enrollment/configuration changes without resetting
-eligible cached successes or consumer interest on synchronization reconnect.
+A native workspace key protects the callsign lookup record's SQLite payloads,
+including pending edits and comparison values. The native key uses its own
+workspace-scoped entry. If the key is missing or inaccessible, lookup settings
+report a read failure and encrypted values remain intact. Local logging remains
+available. A sync exchange that encounters the unreadable record reports the
+failure through normal sync status.
+
+During upgrade, the last usable provisioned login remains available for local
+lookup. Once the first shared receipt completes, the desktop converts any
+offline edits before publishing them. If the desktop closes between receipt
+and conversion, it continues to use the previous bundle and its edits until
+conversion commits. Unedited logins that were unavailable in the bundle come
+from shared settings. An unresolved comparison uses ordinary Conflict Review.
 
 ### Direct directory lookup
 
-Configure the account's selected provider and credentials at **Account →
-Directory** in the web interface. An effective entry callsign change admits
+Use **Settings → Callsign lookup** to select QRZ, HamQTH, or Disabled and to
+save or remove each provider's login. A blank password preserves the saved
+password. Apply takes effect locally without enrollment or an active sync
+connection. Once enrolled, the same settings synchronize with **Account →
+Directory** on the web and use ordinary Conflict Review. An effective entry callsign change admits
 lookup after 500 ms of unchanged normalized input; empty input makes no request. Opening an
 unchanged saved contact shows retained facts without refreshing it. QRZ and
 HamQTH use separate concrete client-direct sessions with shared transient

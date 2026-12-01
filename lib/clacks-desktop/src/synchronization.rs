@@ -88,6 +88,8 @@ impl ExchangeGate {
 pub(crate) struct Control {
     pub stop: CancellationToken,
     pub gate: ExchangeGate,
+    /// Local directory edit and legacy conversion admission.
+    pub directory_upgrade: crate::directory::settings::UpgradeGate,
 }
 
 /// Live connection and exchange progress for desktop presentation.
@@ -107,7 +109,24 @@ pub(crate) enum Status {
     /// The worker has completed the exchange and has no pending work.
     UpToDate,
     /// Current actionable failure, without any loss of local work.
-    Failed(String),
+    Failed(SyncFailure),
+}
+
+/// Failure retained for the local status view and typed outcome handling.
+#[derive(Clone, thiserror::Error)]
+pub(crate) enum SyncFailure {
+    /// The worker ended without returning an exchange failure.
+    #[error("Synchronization task stopped unexpectedly")]
+    WorkerStopped,
+    /// The cause of the interrupted exchange.
+    #[error("{0}")]
+    Exchange(#[source] Arc<anyhow::Error>),
+}
+
+impl std::fmt::Debug for SyncFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, formatter)
+    }
 }
 
 /// A server-reported failure retained as a typed cause for connection diagnostics.
@@ -123,15 +142,15 @@ struct ServerFailure {
 /// Concrete Rustls client socket; authentication remains in its protected upgrade headers.
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// Current physical connection ownership and its nonblocking directory delivery sink.
+/// Current physical connection ownership.
 pub(super) struct ConnectionContext {
-    /// Cancellation also invalidates native deliveries from this connection.
+    /// Cancellation ends this connection and its in-flight exchanges.
     pub stop: CancellationToken,
     pub gate: ExchangeGate,
+    /// Local directory edit and legacy conversion admission.
+    pub directory_upgrade: crate::directory::settings::UpgradeGate,
     /// Existing connection trace linked by each synchronization operation.
     pub trace: opentelemetry::trace::SpanContext,
-    /// Purpose-specific responses leave the socket loop through this channel.
-    pub directory: watch::Sender<Option<crate::directory::provisioning::Delivery>>,
 }
 
 /// Run until session cancellation, reconnecting through the library-owned refresh credential.
@@ -142,18 +161,12 @@ pub(crate) async fn run(
     status: watch::Sender<Status>,
     updates: watch::Sender<Option<Arc<SettingsSnapshot>>>,
     control: Control,
-    directory_outputs: crate::directory::provisioning::Outputs,
 ) {
-    let Control { stop, gate } = control;
-    let (directory_deliveries, incoming) = watch::channel(None);
-    let provisioning_stop = stop.child_token();
-    let provisioning = tokio::spawn(crate::directory::provisioning::run(
-        store.clone(),
-        binding.clone(),
-        incoming,
-        directory_outputs,
-        provisioning_stop.clone(),
-    ));
+    let Control {
+        stop,
+        gate,
+        directory_upgrade,
+    } = control;
     let mut delay = 1_u64;
 
     let mut authorizer = None;
@@ -226,8 +239,8 @@ pub(crate) async fn run(
                         &ConnectionContext {
                             stop: connection_stop.clone(),
                             gate: gate.clone(),
+                            directory_upgrade: directory_upgrade.clone(),
                             trace: context,
-                            directory: directory_deliveries.clone(),
                         },
                     )
                     .await
@@ -244,8 +257,9 @@ pub(crate) async fn run(
                 .downcast_ref::<ServerFailure>()
                 .map(|failure| failure.kind);
             // Detailed errors are for the local operator; never serialize native grants or frames.
-            status.send_replace(Status::Failed(error.to_string()));
+
             tracing::warn!(event="sync.connection.interrupted", account_id=%binding.account, actor_id=%binding.actor, ?failure_kind, error.type=crate::telemetry::failure::error_class(&error), "Account synchronization will reconnect");
+            status.send_replace(Status::Failed(SyncFailure::Exchange(Arc::new(error))));
             metrics::counter!("clacks_desktop_sync_reconnects_total").increment(1);
         }
         tokio::select! {
@@ -254,11 +268,6 @@ pub(crate) async fn run(
             _ = tokio::time::sleep(std::time::Duration::from_secs(delay)) => {}
         }
         delay = delay.saturating_mul(2).min(30);
-    }
-    provisioning_stop.cancel();
-    drop(directory_deliveries);
-    if let Err(error) = provisioning.await {
-        tracing::warn!(event="directory.provisioning.worker_failed", error.type=if error.is_panic() { "task_panic" } else { "task_cancelled" });
     }
     status.send_replace(Status::Disconnected);
 }
@@ -405,15 +414,6 @@ async fn receive(
         match frame {
             Some(Ok(tungstenite::Message::Text(text))) => {
                 let message: ServerMessage = serde_json::from_str(&text)?;
-                if let ServerMessage::DirectoryConfiguration { configuration } = message {
-                    connection.directory.send_replace(Some(
-                        crate::directory::provisioning::Delivery {
-                            configuration,
-                            connection_stop: stop.clone(),
-                        },
-                    ));
-                    continue;
-                }
                 return Ok(message);
             }
             Some(Ok(tungstenite::Message::Ping(_) | tungstenite::Message::Pong(_))) => {}

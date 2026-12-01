@@ -12,17 +12,22 @@ use clacks_sync::{client::ClientRecord, record::RecordKey};
 /// A missing row means no locally saved record, not proof of shared absence.
 #[tracing::instrument(skip_all, name = "client_store.record.load", level = "debug", fields(record_id = %key.id))]
 pub async fn load(store: &ClientStore, key: RecordKey) -> anyhow::Result<Option<ClientRecord>> {
-    anyhow::ensure!(
-        key.account == store.account,
-        crate::error::StoreError::WrongAccount {
-            expected: store.account,
-            actual: key.account
-        }
-    );
-    let mut transaction = store.pool.begin().await?;
-    let record = client::load(&mut transaction, key).await?;
-    transaction.commit().await?;
-    Ok(record)
+    store
+        .key_access
+        .scope(async {
+            anyhow::ensure!(
+                key.account == store.account,
+                crate::error::StoreError::WrongAccount {
+                    expected: store.account,
+                    actual: key.account
+                }
+            );
+            let mut transaction = store.pool.begin().await?;
+            let record = client::load(&mut transaction, key).await?;
+            transaction.commit().await?;
+            Ok(record)
+        })
+        .await
 }
 
 /// Result of comparing an editor's basis and committing a local value.
@@ -145,29 +150,38 @@ pub async fn save(
     expected: Option<&ClientRecord>,
     next: clacks_sync::record::RecordState,
 ) -> anyhow::Result<SaveOutcome> {
-    use clacks_sync::record::{RecordId, RecordState};
-    anyhow::ensure!(
-        key.account == store.account,
-        crate::error::StoreError::WrongAccount {
-            expected: store.account,
-            actual: key.account
-        }
-    );
-    let mut transaction = store.write().await?;
-    if matches!(next, RecordState::Deleted)
-        && let RecordId::Equipment(id) = key.id
-    {
-        anyhow::ensure!(
-            crate::settings::deletion::referring_profiles(&mut transaction, store.account, id)
-                .await?
-                .is_empty(),
-            "equipment has referring profiles; use reviewed equipment deletion"
-        );
-    }
-    let outcome = save_in(&mut transaction, key, expected, next).await?;
-    transaction.commit().await?;
-    report_saved(key, expected, &outcome);
-    Ok(outcome)
+    store
+        .key_access
+        .scope(async {
+            use clacks_sync::record::{RecordId, RecordState};
+            anyhow::ensure!(
+                key.account == store.account,
+                crate::error::StoreError::WrongAccount {
+                    expected: store.account,
+                    actual: key.account
+                }
+            );
+            let mut transaction = store.write().await?;
+            if matches!(next, RecordState::Deleted)
+                && let RecordId::Equipment(id) = key.id
+            {
+                anyhow::ensure!(
+                    crate::settings::deletion::referring_profiles(
+                        &mut transaction,
+                        store.account,
+                        id
+                    )
+                    .await?
+                    .is_empty(),
+                    "equipment has referring profiles; use reviewed equipment deletion"
+                );
+            }
+            let outcome = save_in(&mut transaction, key, expected, next).await?;
+            transaction.commit().await?;
+            report_saved(key, expected, &outcome);
+            Ok(outcome)
+        })
+        .await
 }
 
 /// Report actual committed mutations consistently across ordinary and atomic contact saves.

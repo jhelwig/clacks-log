@@ -72,8 +72,8 @@ async fn status_stays_syncing_until_initial_receipt_completes() -> anyhow::Resul
         let connection = ConnectionContext {
             stop: stop.clone(),
             gate: Default::default(),
+            directory_upgrade: Default::default(),
             trace: SpanContext::empty_context(),
-            directory: watch::channel(None).0,
         };
         let (_local_changes, mut changes) = watch::channel(());
         let (status, mut view) = watch::channel(Status::Disconnected);
@@ -114,10 +114,6 @@ async fn status_stays_syncing_until_initial_receipt_completes() -> anyhow::Resul
                 },
             )
             .await?;
-            assert!(matches!(
-                from_worker(&mut peer).await?,
-                ClientMessage::DirectoryConfiguration
-            ));
             let ClientMessage::Transfer {
                 exchange,
                 message: TransferMessage::Request { after: None },

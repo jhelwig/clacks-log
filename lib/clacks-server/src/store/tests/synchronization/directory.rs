@@ -127,7 +127,7 @@ async fn directory_snapshots_round_trip_without_qso_edits_and_remain_inert_after
     let mut tx = native.store.pool.begin().await?;
     let account = metadata::account::load(&mut tx, parent_key.account).await?;
     assert_eq!(
-        synchronization::context::observation(&mut tx, &account, parent_key).await?,
+        synchronization::context::observation(&mut tx, &account, parent_key, None).await?,
         Observation::Accepted(parent.accepted)
     );
     tx.commit().await?;

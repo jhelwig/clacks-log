@@ -17,6 +17,8 @@ pub(crate) enum FieldId {
     Equipment(EquipmentField),
     /// Named logbook field.
     Tag(TagField),
+    /// An account callsign lookup setting.
+    Directory(DirectoryField),
 }
 
 /// Station snapshot members; position remains one coupled native value.
@@ -101,6 +103,7 @@ impl FieldId {
             ) | Self::Profile(ProfileField::Name | ProfileField::DefaultEquipment)
                 | Self::Equipment(_)
                 | Self::Tag(_)
+                | Self::Directory(_)
         )
     }
 
@@ -164,6 +167,9 @@ impl FieldId {
             Self::Equipment(EquipmentField::Notes) => return "Equipment notes".into(),
             Self::Tag(TagField::Lotw) => return "LoTW automatic uploads".into(),
             Self::Tag(TagField::Qrz) => return "QRZ automatic uploads".into(),
+            Self::Directory(DirectoryField::Provider) => return "Lookup provider".into(),
+            Self::Directory(DirectoryField::Qrz) => return "QRZ login".into(),
+            Self::Directory(DirectoryField::HamQth) => return "HamQTH login".into(),
         };
 
         match field {
@@ -238,4 +244,15 @@ pub(crate) enum TagField {
     Lotw,
     /// QRZ automatic-upload contribution.
     Qrz,
+}
+
+/// Independent source choices for callsign lookup settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum DirectoryField {
+    /// Selected provider or disabled lookup.
+    Provider,
+    /// Complete QRZ login or its absence.
+    Qrz,
+    /// Complete HamQTH login or its absence.
+    HamQth,
 }

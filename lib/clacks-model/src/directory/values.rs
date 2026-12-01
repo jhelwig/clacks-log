@@ -9,6 +9,64 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+/// A provider login whose strings are cleared on drop and redacted in diagnostics.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct DirectoryLogin {
+    /// Provider account name.
+    pub username: String,
+    /// Exact provider password.
+    pub password: String,
+}
+
+impl std::fmt::Debug for DirectoryLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DirectoryLogin").finish_non_exhaustive()
+    }
+}
+
+/// Provider selection and the independently saved logins for callsign lookup.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectorySettings {
+    /// Provider for new lookups, or no provider when lookup is disabled.
+    pub selected: Option<DirectoryProvider>,
+    /// Saved login for QRZ.
+    pub qrz: Option<DirectoryLogin>,
+    /// Saved login for HamQTH.
+    pub hamqth: Option<DirectoryLogin>,
+}
+
+/// An incomplete login submitted for a specific directory provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DirectoryLoginError {
+    /// The saved login needs an account name.
+    #[error("Enter a username for {0:?}.")]
+    MissingUsername(DirectoryProvider),
+    /// The saved login needs a password.
+    #[error("Enter a password for {0:?}.")]
+    MissingPassword(DirectoryProvider),
+}
+
+impl DirectorySettings {
+    /// Check that every saved login contains a username and password.
+    pub fn validate(&self) -> Result<(), DirectoryLoginError> {
+        for (provider, login) in [
+            (DirectoryProvider::Qrz, self.qrz.as_ref()),
+            (DirectoryProvider::HamQth, self.hamqth.as_ref()),
+        ] {
+            if let Some(login) = login {
+                if login.username.trim().is_empty() {
+                    return Err(DirectoryLoginError::MissingUsername(provider));
+                }
+                if login.password.is_empty() {
+                    return Err(DirectoryLoginError::MissingPassword(provider));
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 /// Directory selected for new client requests; this is not a publication service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

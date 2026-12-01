@@ -532,3 +532,67 @@ fn refreshed_live_changes_require_renewing_a_deletion_choice() -> anyhow::Result
     );
     Ok(())
 }
+
+#[test]
+fn directory_review_copies_complete_logins_and_preserves_removal() -> anyhow::Result<()> {
+    use super::fields::DirectoryField;
+    use clacks_model::directory::values::{DirectoryLogin, DirectoryProvider, DirectorySettings};
+
+    let local = DirectorySettings {
+        selected: Some(DirectoryProvider::HamQth),
+        qrz: Some(DirectoryLogin {
+            username: "w7hex".into(),
+            password: "local-qrz-password".into(),
+        }),
+        hamqth: Some(DirectoryLogin {
+            username: "w7hex".into(),
+            password: "local-hamqth-password".into(),
+        }),
+    };
+    let shared = DirectorySettings {
+        selected: Some(DirectoryProvider::Qrz),
+        qrz: Some(DirectoryLogin {
+            username: "w7hex".into(),
+            password: "shared-qrz-password".into(),
+        }),
+        hamqth: None,
+    };
+    let mut draft = ResolutionDraft::new(saved_basis(
+        RecordValue::DirectorySettings(Box::new(local)),
+        RecordValue::DirectorySettings(Box::new(shared.clone())),
+    ))?;
+    let provider = FieldId::Directory(DirectoryField::Provider);
+    let qrz = FieldId::Directory(DirectoryField::Qrz);
+    let hamqth = FieldId::Directory(DirectoryField::HamQth);
+
+    assert!(draft.needs_choice(qrz));
+    assert!(draft.build(&Default::default()).is_err());
+    let replacement = draft.source_input(qrz, &ComparisonSource::Shared)?;
+    assert_eq!(replacement.display(), "w7hex · Saved login");
+    let diagnostics = format!("{replacement:?} {draft:?}");
+    assert!(!diagnostics.contains("qrz-password"));
+    assert!(!diagnostics.contains("hamqth-password"));
+    assert_eq!(
+        draft
+            .source_input(hamqth, &ComparisonSource::Shared)?
+            .display(),
+        "No saved login"
+    );
+
+    draft.select(provider, ComparisonSource::Local)?;
+    draft.select(qrz, ComparisonSource::Shared)?;
+    draft.select(hamqth, ComparisonSource::Shared)?;
+    let resolved = draft.build(&Default::default()).map_err(|errors| {
+        anyhow::anyhow!("the three explicit source choices should resolve: {errors:?}")
+    })?;
+    assert_eq!(
+        resolved,
+        RecordState::Live(RecordValue::DirectorySettings(Box::new(
+            DirectorySettings {
+                selected: Some(DirectoryProvider::HamQth),
+                ..shared
+            }
+        )))
+    );
+    Ok(())
+}

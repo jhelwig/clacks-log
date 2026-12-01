@@ -23,7 +23,10 @@ pub(crate) struct OpenedWorkspace {
 /// Existing invalid or partially initialized files are preserved. Read failures
 /// close the pool before returning; callers may retry without retaining resources.
 #[tracing::instrument(skip_all, name = "desktop.workspace.open")]
-pub(crate) async fn open(paths: &WorkspacePaths) -> anyhow::Result<OpenedWorkspace> {
+pub(crate) async fn open_with_keys(
+    paths: &WorkspacePaths,
+    keys: std::sync::Arc<dyn clacks_client_store::protected::WorkspaceKeyProvider>,
+) -> anyhow::Result<OpenedWorkspace> {
     use clacks_client_store::{
         identity, settings,
         store::{ClientStore, StoreSettings},
@@ -44,6 +47,7 @@ pub(crate) async fn open(paths: &WorkspacePaths) -> anyhow::Result<OpenedWorkspa
         Err(error) => return Err(error.into()),
     };
 
+    let store = store.with_workspace_key_provider(keys);
     let identity = match identity::status(&store).await {
         Ok(identity) => identity,
         Err(error) => {
@@ -74,6 +78,16 @@ pub(crate) async fn open(paths: &WorkspacePaths) -> anyhow::Result<OpenedWorkspa
         settings,
         restored_view_from,
     })
+}
+
+/// Open disposable workspaces with the same native provider as the desktop.
+#[cfg(test)]
+pub(crate) async fn open(paths: &WorkspacePaths) -> anyhow::Result<OpenedWorkspace> {
+    open_with_keys(
+        paths,
+        std::sync::Arc::new(crate::credentials::WorkspaceKeys),
+    )
+    .await
 }
 
 /// OS-conventional roots, separate from any selected workspace override.

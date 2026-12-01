@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE clacks.directory_settings_payload SET encrypted_envelope = $3\nWHERE account = $1 AND payload_id = $2\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c60f5d83dcdd97233ac00d0e09d02d0a1aef98c7057d5726ac5f16317830a25c"
+}

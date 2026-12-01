@@ -1,20 +1,68 @@
 //! Guarded installation of previously accepted state and exceptional history boundaries.
 
 use super::{context, install, install_accepted};
+use crate::secrets::keys::WrappingKeys;
 use crate::{
     enrollment::AuthorizedClient,
     store::{
         AccountStore,
         metadata::{self, account, lineage},
+        payload,
     },
 };
 use clacks_sync::{
-    account::{Baseline, InstalledCheckpoint},
+    account::{Baseline, EvidenceView, InstalledCheckpoint},
     client::OriginalBasis,
+    compare::{RecordRelation, compare_records},
     lineage::Lineage,
     record::AcceptedRecord,
     recovery::{RecoveredDecision, RecoveryBoundaryPlan},
 };
+
+/// Determine whether a head has settled a previously retained accepted version.
+pub(crate) fn covers_alternative(
+    head: &AcceptedRecord,
+    alternative: &AcceptedRecord,
+    evidence: &EvidenceView<'_>,
+) -> anyhow::Result<bool> {
+    Ok(matches!(
+        compare_records(alternative, head, evidence)?,
+        RecordRelation::Before | RecordRelation::SameVersion
+    ))
+}
+
+/// Retire covered recovery references without changing any other payload roots.
+pub(super) async fn retire_covered(
+    connection: &mut sqlx::PgConnection,
+    head: &AcceptedRecord,
+    wrapping: Option<&WrappingKeys>,
+) -> anyhow::Result<()> {
+    let key = head.key();
+    let owner = key.account.to_string();
+    let kind = payload::kind(key.id);
+    let id = key.id.to_string();
+    let retained = sqlx::query_file!("sql/discovery/retained.sql", owner, kind, id)
+        .fetch_all(&mut *connection)
+        .await?;
+    if retained.is_empty() {
+        return Ok(());
+    }
+    let interpretation = account::interpretation(connection, key.account).await?;
+    let mut covered = Vec::new();
+    for row in retained {
+        let alternative =
+            metadata::accepted::load_envelope(connection, key, row.envelope_id, wrapping).await?;
+        if covers_alternative(head, &alternative, &interpretation.view())? {
+            covered.push(row.envelope_id);
+        }
+    }
+    if !covered.is_empty() {
+        sqlx::query_file!("sql/recovery/retire.sql", owner, kind, id, &covered)
+            .execute(connection)
+            .await?;
+    }
+    Ok(())
+}
 
 /// Store a core-planned boundary and account state together under the existing account lock.
 pub(super) async fn boundary(
@@ -108,8 +156,17 @@ pub(crate) async fn negotiate(
             forked = true;
         }
     }
+    let converted = crate::store::directory::migrate_locked(
+        &mut transaction,
+        client.account,
+        store.wrapping.as_deref(),
+    )
+    .await?;
     transaction.commit().await?;
-    if forked {
+    if converted {
+        crate::store::directory::log_migration(client.account);
+    }
+    if forked || converted {
         let _ = store.changes.send(client.account);
     }
     Ok(())
@@ -125,12 +182,13 @@ pub(crate) async fn install_returned(
     client: &AuthorizedClient,
     incoming: &AcceptedRecord,
     original: Option<&OriginalBasis>,
+    wrapping: Option<&WrappingKeys>,
 ) -> anyhow::Result<RecoveredDecision> {
     anyhow::ensure!(
         incoming.key().account == client.account,
         "accepted return crosses account"
     );
-    let loaded = context::load(connection, incoming.key(), incoming.state(), &[]).await?;
+    let loaded = context::load(connection, incoming.key(), incoming.state(), &[], wrapping).await?;
     let decision = clacks_sync::recovery::plan_recovered_install(
         incoming,
         original,
@@ -159,7 +217,7 @@ pub(crate) async fn install_returned(
         ));
     }
     // Retaining an envelope is not installing a head or certifying a complete prefix.
-    metadata::accepted::insert_envelope(connection, incoming).await?;
+    metadata::accepted::insert_envelope(connection, incoming, wrapping).await?;
     match &decision {
         RecoveredDecision::Install {
             envelope,
@@ -167,9 +225,9 @@ pub(crate) async fn install_returned(
             next_account,
             ..
         } => {
-            install_accepted(connection, envelope, journal, next_account).await?;
+            install_accepted(connection, envelope, journal, next_account, wrapping).await?;
         }
-        RecoveredDecision::Reconciled(commit) => install(connection, commit).await?,
+        RecoveredDecision::Reconciled(commit) => install(connection, commit, wrapping).await?,
         _ => {}
     }
     Ok(decision)

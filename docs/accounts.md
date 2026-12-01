@@ -264,7 +264,22 @@ D15 still allows certificate import initiated by any connected client; opening i
 
 ## Client-direct directory lookup
 
-D96 requires QRZ/HamQTH directory requests to execute directly on clients with securely available directory credentials, even when sync is unavailable. D97 selects central web configuration once per account with secure provisioning to enrolled clients for protected local storage. Credentials last received remain usable during sync outages, with updates received on reconnect. `/account/directory` uses authorized same-origin actions, an expected configuration revision and explicit keep/replace/remove login intents; it does not validate credentials against a provider. Typed server material is encrypted under the current account key. An authenticated client receives only its account's selected material, independently from record checkpoints, and updates one complete owner-checked protected configuration/login value at its fixed workspace-local native entry. Removal prevents new provisioning but cannot make an offline client forget a received secret. macOS uses the Data Protection Keychain with no legacy migration/fallback; see the [native integration requirements](../lib/clacks-desktop/README.md#native-credential-integration). LoTW private keys and publication credentials stay server-side.
+Desktop **Settings → Callsign lookup** and web **Account → Directory** edit one
+account settings record containing the selected provider and optional logins
+for QRZ and HamQTH. Desktop changes are available immediately and use ordinary
+record sync and Conflict Review after enrollment. Provider calls require
+directory access and run directly on the desktop under D96. The web editor
+checks the version shown by its form and uses explicit keep, replace, or remove
+intents. Both editors save without contacting the provider. A desktop's saved
+settings join ordinary sync when its workspace first enrolls. Saving directory
+settings alone does not make a workspace ineligible for first enrollment.
+
+The server encrypts settings under the account key. The desktop encrypts
+settings payloads in SQLite with a workspace key in the native credential
+store. The record stays live when lookup is disabled or a login is removed.
+Conflict Review offers individual choices for provider selection and each
+complete login. It shows usernames and login status while keeping passwords
+out of the display and diagnostics.
 
 Normalize directory keys by trimming, uppercasing and removing terminal `/P`.
 Preserve other slash forms and the recorded callsign. The returned callsign is
@@ -504,7 +519,7 @@ D376 selects `keyring-core` with `apple-native-keyring-store` on macOS and
 `windows-native-keyring-store` on Windows. D391 selects the Apple Data Protection
 Keychain (`protected` backend), with no legacy migration/fallback. Both native
 integrations are required during MVP: macOS is the primary development platform.
-SQLite retains non-secret enrollment references and the fixed directory entry name, not plaintext secrets.
+SQLite retains nonsecret enrollment references and the opaque workspace key reference. Directory settings payloads are encrypted.
 Linux desktop release support remains post-MVP.
 
 Refresh-token representation, access-token lifetime, proof-validation parameters,
@@ -607,7 +622,11 @@ Do not claim protection against complete endpoint or authorized-server compromis
 
 ## Local log and credential protection (D194)
 
-The local log itself does not require separate application-level encryption or an unlock/passphrase workflow for MVP. Directory credentials use protected local storage, separate from ordinary contact data. D96/D97 require direct offline-capable lookup and secure provisioning; D376/D391 select the native macOS/Windows integration. Directory provisioning uses separate account/purpose-checked entries and nonsecret SQLite references. Synchronization credentials retain their independent namespace; server-owned publication/signing secrets follow their own lifecycle requirements.
+Directory settings payloads use authenticated encryption with a workspace key
+in the native macOS or Windows credential store (D376/D391). Ordinary contact
+data does not require application-level encryption or an unlock workflow.
+Synchronization credentials retain their independent namespace. Server-owned
+publication and signing secrets follow their own lifecycle.
 
 ## Directory authentication failures (D195)
 
@@ -615,7 +634,7 @@ When a directory provider rejects credentials, pause lookups using that material
 
 ## Account-level directory provider selection (D196)
 
-The selected directory provider is account-level configuration shared by enrolled clients, not a client-local preference. D89 provides QRZ/HamQTH choice; requests remain client-direct under D96. Clients use their last received selection while disconnected and apply changed selection on reconnect. Disabled/unconfigured selection admits no requests. D197 uses only the selected provider, defers automatic fallback to post-MVP and excludes merging provider results. A changed selection controls new requests; admitted responses keep their original QSO/key ownership and normal live-parent eligibility. A selection change adds no separate display-suppression rule.
+The selected directory provider is account-level configuration shared by enrolled clients, not a client-local preference. D89 provides QRZ/HamQTH choice; requests remain client-direct under D96. A desktop uses its local working selection while disconnected. It reconciles pending and shared changes through ordinary record sync on reconnect. Disabled/unconfigured selection admits no requests. D197 uses only the selected provider, defers automatic fallback to post-MVP and excludes merging provider results. A changed selection controls new requests; admitted responses keep their original QSO/key ownership and normal live-parent eligibility. A selection change adds no separate display-suppression rule.
 
 D198 keeps directory location separate from contact location; direct-client lookup and account-level provider selection do not authorize automatic population of QSO location fields. D203 retains/synchronizes separate directory-location snapshots with each QSO; D98 continues to exclude a reusable persistent lookup cache for future contacts.
 

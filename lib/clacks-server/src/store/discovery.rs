@@ -145,10 +145,14 @@ impl Source {
                         account: client.account,
                         id: payload::record_id(&row.kind, &row.record_id)?,
                     };
-                    if let clacks_sync::record::Observation::Accepted(value) =
-                        synchronization::context::observation(&mut transaction, &current, key)
-                            .await?
-                    {
+                    let head = synchronization::context::observation(
+                        &mut transaction,
+                        &current,
+                        key,
+                        store.wrapping.as_deref(),
+                    )
+                    .await?;
+                    if let clacks_sync::record::Observation::Accepted(value) = &head {
                         requirements.push(RecordRequirement {
                             key,
                             stamp: value.stamp.clone(),
@@ -157,7 +161,7 @@ impl Source {
                                 clacks_sync::record::RecordState::Deleted
                             ),
                         });
-                        accepted.push(value);
+                        accepted.push(value.clone());
                     }
                     for retained in sqlx::query_file!(
                         "sql/discovery/retained.sql",
@@ -172,9 +176,19 @@ impl Source {
                             &mut transaction,
                             key,
                             retained.envelope_id,
+                            store.wrapping.as_deref(),
                         )
                         .await?;
-                        if !accepted.contains(&value) && !support.contains(&value) {
+                        if matches!(
+                            &head,
+                            clacks_sync::record::Observation::Accepted(head)
+                                if synchronization::recovery::covers_alternative(
+                                    head, &value, &interpretation.view()
+                                )?
+                        ) {
+                            continue;
+                        }
+                        if !support.contains(&value) {
                             support.push(value);
                         }
                     }
@@ -233,6 +247,7 @@ impl Source {
                         &mut transaction,
                         key,
                         row.envelope_id,
+                        store.wrapping.as_deref(),
                     )
                     .await?;
                     requirements.push(RecordRequirement {
@@ -256,6 +271,7 @@ impl Source {
             &mut accepted,
             &mut support,
             true,
+            store.wrapping.as_deref(),
         )
         .await?;
         let page = DiscoveryPage {

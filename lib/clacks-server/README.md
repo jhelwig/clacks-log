@@ -233,16 +233,23 @@ versioned encrypted value; generated key-reference columns support qualified
 foreign keys, maintenance and reporting without an independent writer.
 Maintenance changes envelopes, not authorization state or enrollment identities.
 The [credential contract](../../docs/credential-protection-proposal.md) defines
-receipt transactions and rotation. Account directory configuration stores
-separate typed encrypted QRZ/HamQTH material. Its authenticated web mutation uses
-an expected configuration revision, explicit keep/replace/remove intents and no
-live provider login. Client provisioning reads configuration and selected material
-consistently; it does not gate the synchronization checkpoint. Rotation migrates
-both receipts and directory ciphertext; reports use `migrated_values` and
-`remaining_values`. Rewrapping changes wrapped account keys without changing
-either protected family's meaning. QRZ publication (#31) and LoTW integration
-(#30) introduce their actual server-owned material when needed.
-No generic unused service-credential store is supplied in advance.
+receipt transactions and rotation. Callsign lookup selection and both saved
+provider logins form a single accepted directory settings record. PostgreSQL
+payloads use the account key and authenticate their owner and payload identity.
+Web edits compare the displayed accepted version under the account lock and
+use ordinary server acceptance. Connected desktops receive the record through
+ordinary synchronization.
+
+On first authorized settings access or native negotiation, the runtime moves
+legacy directory settings into an accepted record under the account lock.
+The accepted record and removal of the legacy rows commit together. Schema
+migration runs without wrapping keys. Retain all referenced wrapping keys
+while any accounts still have legacy settings.
+
+Rotation migrates receipts, legacy directory ciphertext, and retained
+directory settings payloads. Reports use `migrated_values` and
+`remaining_values`. Rewrapping changes wrapped account keys while preserving
+the meaning of protected values.
 
 Use the existing `clacks-admin keys` commands; no web runtime or provider login
 is required. Status needs only a maintenance-role URL file. Mutating commands

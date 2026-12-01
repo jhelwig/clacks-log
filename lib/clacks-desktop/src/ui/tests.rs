@@ -147,7 +147,6 @@ impl Window {
                 ws_suite_view: watch::channel(Default::default()).1,
                 lookup_view: watch::channel(None).1,
                 contact_changes: watch::channel(()).1,
-                directory_status: watch::channel(Default::default()).1,
                 enrollment_view: watch::channel(Default::default()).1,
                 status,
                 activation,

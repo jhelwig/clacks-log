@@ -1,8 +1,9 @@
 //! Browser-authorized setup for client-direct account directory lookup.
 
 use crate::{auth::principal::Principal, runtime::ServerState};
+use clacks_model::directory::values::DirectoryLogin;
 use clacks_model::directory::values::{DirectoryConfiguration, DirectoryProvider};
-use clacks_sync::protocol::directory::DirectoryLogin;
+use clacks_sync::client::VersionCondition;
 
 /// Safe credential validation feedback, without submitted secret bytes.
 #[derive(Debug, thiserror::Error)]
@@ -46,8 +47,19 @@ pub enum CredentialChange {
 pub struct DirectorySetup {
     /// Selection and credential availability from the same snapshot.
     pub configuration: DirectoryConfiguration,
+    /// Exact compared settings version, or no settings record yet.
+    pub version: Option<VersionCondition>,
     /// Saved editable usernames.
     pub usernames: std::collections::BTreeMap<DirectoryProvider, String>,
+}
+
+impl std::fmt::Debug for DirectorySetup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DirectorySetup")
+            .field("configuration", &self.configuration)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Load editable account setup without returning saved passwords.
@@ -61,7 +73,7 @@ pub async fn setup(state: &ServerState, principal: &Principal) -> anyhow::Result
 pub async fn update_credentials(
     state: &ServerState,
     principal: &Principal,
-    expected_revision: i64,
+    expected_revision: Option<VersionCondition>,
     credential: CredentialChange,
 ) -> anyhow::Result<DirectoryUpdateOutcome> {
     crate::store::directory::update_preserving_selection(
@@ -80,7 +92,7 @@ pub async fn update_credentials(
 /// One reviewed account form submission, applied atomically under its expected revision.
 pub struct DirectoryUpdate {
     /// Revision displayed by this account's setup form.
-    pub expected_revision: i64,
+    pub expected_revision: Option<VersionCondition>,
     /// Selection after this complete update.
     pub selected: Option<DirectoryProvider>,
     /// Explicit credential action, independent of selection.
@@ -91,11 +103,11 @@ pub struct DirectoryUpdate {
 #[derive(Debug)]
 pub enum DirectoryUpdateOutcome {
     /// A semantic configuration/material change committed.
-    Committed(DirectoryConfiguration),
+    Committed(DirectorySetup),
     /// The intended values were already installed.
-    Unchanged(DirectoryConfiguration),
+    Unchanged(DirectorySetup),
     /// The displayed revision is no longer current.
-    Stale(DirectoryConfiguration),
+    Stale(DirectorySetup),
 }
 
 /// Read only the authenticated account's public directory setup.
@@ -104,7 +116,7 @@ pub async fn load(
     state: &ServerState,
     principal: &Principal,
 ) -> anyhow::Result<DirectoryConfiguration> {
-    crate::store::directory::load(&state.store, principal).await
+    Ok(setup(state, principal).await?.configuration)
 }
 
 /// Apply an explicit account-authorized update without performing provider network calls.
@@ -115,39 +127,4 @@ pub async fn update(
     change: DirectoryUpdate,
 ) -> anyhow::Result<DirectoryUpdateOutcome> {
     crate::store::directory::update(&state.store, &state.wrapping_keys, principal, change).await
-}
-
-/// Read the selected directory material within one current-client authorized snapshot.
-#[tracing::instrument(skip_all, name="account.directory.provision", level="debug", fields(account_id=%client.account, actor_id=%client.actor))]
-pub(crate) async fn for_client(
-    state: &ServerState,
-    client: &crate::enrollment::AuthorizedClient,
-) -> anyhow::Result<clacks_sync::protocol::directory::ProvisionedConfiguration> {
-    let mut tx = state
-        .store
-        .pool
-        .begin_with("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .await?;
-    crate::oauth::resource::check_current(&mut tx, client).await?;
-    let configuration = crate::store::directory::configuration_in(&mut tx, client.account).await?;
-    let material = match configuration.selected {
-        Some(provider) => {
-            crate::store::directory::material(
-                &mut tx,
-                &state.wrapping_keys,
-                client.account,
-                provider,
-            )
-            .await?
-        }
-        None => None,
-    };
-    let configuration = clacks_sync::protocol::directory::ProvisionedConfiguration {
-        account: client.account,
-        configuration,
-        material,
-    };
-    configuration.validate()?;
-    tx.commit().await?;
-    Ok(configuration)
 }

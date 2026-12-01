@@ -95,3 +95,58 @@ pub(crate) fn open(
     );
     Ok(material)
 }
+
+/// Authenticate the singleton payload owner, database identity and key version.
+fn settings_aad(account: AccountId, payload: i64, version: i64) -> anyhow::Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&(
+        "clacks.directory-settings.v1",
+        account,
+        payload,
+        version,
+    ))?)
+}
+
+/// Protect a complete directory settings value for one immutable payload.
+pub(crate) fn seal_settings(
+    key: &AccountKey,
+    account: AccountId,
+    payload: i64,
+    value: &clacks_model::directory::values::DirectorySettings,
+) -> anyhow::Result<DirectoryEnvelope> {
+    anyhow::ensure!(
+        key.account == account,
+        "directory settings key crossed account"
+    );
+    value.validate()?;
+    let plaintext = Zeroizing::new(serde_json::to_vec(value)?);
+    let aad = settings_aad(account, payload, key.version())?;
+    DirectoryEnvelope::new(
+        key.version(),
+        super::encrypt(key.bytes.as_slice(), &aad, plaintext.as_slice())?,
+    )
+}
+
+/// Authenticate a stored settings payload before restoring its credential values.
+pub(crate) fn open_settings(
+    key: &AccountKey,
+    account: AccountId,
+    payload: i64,
+    envelope: &DirectoryEnvelope,
+) -> anyhow::Result<clacks_model::directory::values::DirectorySettings> {
+    anyhow::ensure!(
+        key.account == account && key.version() == envelope.key_version(),
+        "directory settings key context mismatch"
+    );
+    let aad = settings_aad(account, payload, key.version())?;
+    let plaintext = Zeroizing::new(super::decrypt(
+        key.bytes.as_slice(),
+        &aad,
+        envelope.sealed().nonce,
+        &envelope.sealed().bytes,
+    )?);
+    let value: clacks_model::directory::values::DirectorySettings =
+        serde_json::from_slice(plaintext.as_slice())
+            .map_err(|_| anyhow::anyhow!("invalid directory settings plaintext"))?;
+    value.validate()?;
+    Ok(value)
+}

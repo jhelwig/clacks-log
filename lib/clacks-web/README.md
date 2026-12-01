@@ -47,10 +47,10 @@ its value or length. Save credentials adds or updates the login, retaining the
 saved password when that input is blank. Remove credentials clears the login.
 Saving credentials preserves lookup selection, and saving selection preserves
 both providers' logins. Failed submissions retain entered values.
-The forms use ordinary same-origin authorized
-actions and an expected configuration revision; saving configuration does not
-test the provider login. Authorized enrolled desktops receive selected material
-through their existing connection for protected local use.
+The forms use same-origin authorized actions and the settings record's version
+condition. Saving configuration does not test the provider login. Enrolled
+desktops receive the protected settings through ordinary account sync and can
+edit them from desktop Settings.
 
 The account HTTP scenario uses the production rendered and server-function
 boundaries with a synthetic identity provider and the restricted runtime role:

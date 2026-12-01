@@ -63,18 +63,13 @@ pub(crate) fn run(config: DesktopConfig) -> anyhow::Result<()> {
     let (settings_ready, settings_basis) = watch::channel(None);
     let (enrollment_updates, enrollment_view) =
         watch::channel(crate::enrollment::EnrollmentStatus::default());
-    let directory = crate::directory::provisioning::Outputs {
-        installed: watch::channel(None).0,
-        status: watch::channel(Default::default()).0,
-        retry: Default::default(),
-    };
-    let directory_status = directory.status.subscribe();
     let (lookup_updates, lookup_view) = watch::channel(None);
     let (contact_changes, contact_view) = watch::channel(());
     let (ws_suite_calls, entry_calls) = mpsc::unbounded_channel();
     let (ws_suite_updates, ws_suite_view) = watch::channel(Default::default());
     let (geography, geography_view) = watch::channel(crate::geography::GeographyStatus::Opening);
     let resources = SessionResources {
+        workspace_keys: std::sync::Arc::new(crate::credentials::WorkspaceKeys),
         geography,
         geography_bundle: config.geography_bundle.clone(),
         ws_suite: crate::ws_suite::Outputs {
@@ -84,7 +79,6 @@ pub(crate) fn run(config: DesktopConfig) -> anyhow::Result<()> {
         },
         lookup: lookup_updates,
         contact_changes,
-        directory,
         enrollment_updates,
         settings_requests: requests,
         settings_updates,
@@ -119,7 +113,6 @@ pub(crate) fn run(config: DesktopConfig) -> anyhow::Result<()> {
             ws_suite_view,
             lookup_view,
             contact_changes: contact_view,
-            directory_status,
             enrollment_view,
             status,
             activation,

@@ -65,7 +65,7 @@ impl SettingsUi {
             response
         };
         match response {
-            SettingsResponse::Logbooks(_) | SettingsResponse::Contacts(_) => {},
+            SettingsResponse::Logbooks(_) | SettingsResponse::Contacts(_) | SettingsResponse::Directory(..) | SettingsResponse::ApplyDirectory(..) => {},
             SettingsResponse::ApplyAccountChanges(_) => frame.notice = Some("Unexpected account settings response.".into()),
             SettingsResponse::Apply(OperatingSaveOutcome::Saved(state) | OperatingSaveOutcome::Unchanged(state)) => {
                 self.acknowledged = Some(state);

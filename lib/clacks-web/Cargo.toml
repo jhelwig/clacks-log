@@ -40,6 +40,7 @@ leptos_axum = { workspace = true, optional = true }
 leptos_meta.workspace = true
 leptos_router.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 wasm-bindgen = { workspace = true, optional = true }
 web-sys = { workspace = true, optional = true, features = ["RequestCredentials", "RequestCache"] }
 
@@ -54,7 +55,6 @@ jiff.workspace = true
 openidconnect.workspace = true
 reqwest = { workspace = true, features = ["cookies", "json"] }
 rsa.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 tokio-tungstenite.workspace = true

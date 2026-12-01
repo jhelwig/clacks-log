@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO clacks.directory_settings_payload (payload_id, account, encrypted_envelope)\nVALUES ($1, $2, $3)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5663e1152bd54d777e8e6cccfe028cb59240bbaaaeff20b34e9d641c660134ab"
+}

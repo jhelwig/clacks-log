@@ -6,8 +6,8 @@ use super::{
     mapping::{self, StationFields},
     transport,
 };
+use clacks_model::directory::values::DirectoryLogin;
 use clacks_model::directory::values::LookupKey;
-use clacks_sync::protocol::directory::DirectoryMaterial;
 use futures_util::FutureExt;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -21,7 +21,7 @@ pub(crate) struct HamQthSession {
     /// Fixed API base or ordinary fixture base, always ending with a slash.
     endpoint: url::Url,
     /// Captured protected login version.
-    material: DirectoryMaterial,
+    credentials: DirectoryLogin,
     /// Current bearer token, never persisted or formatted.
     authentication: Arc<Mutex<Authentication>>,
 }
@@ -35,12 +35,12 @@ impl HamQthSession {
     pub(crate) fn new(
         client: reqwest::Client,
         endpoint: url::Url,
-        material: DirectoryMaterial,
+        credentials: DirectoryLogin,
     ) -> Self {
         Self {
             client,
             endpoint,
-            material,
+            credentials,
             authentication: Default::default(),
         }
     }
@@ -50,12 +50,12 @@ impl HamQthSession {
     async fn login(
         client: reqwest::Client,
         endpoint: url::Url,
-        material: DirectoryMaterial,
+        credentials: DirectoryLogin,
     ) -> Result<Zeroizing<String>, ProviderError> {
         let url = endpoint
             .join("login")
             .map_err(|error| failure(SafeProviderFailure::InvalidResponse, error))?;
-        let response = client.post(url).json(&serde_json::json!({"callsign":material.login.username,"password":material.login.password})).send().await.map_err(transport)?;
+        let response = client.post(url).json(&serde_json::json!({"callsign":credentials.username,"password":credentials.password})).send().await.map_err(transport)?;
         check_status(&response)?;
         let value: serde_json::Value = serde_json::from_slice(&body(response).await?)
             .map_err(|error| failure(SafeProviderFailure::Parse, error))?;
@@ -85,7 +85,7 @@ impl HamQthSession {
                     Self::login(
                         self.client.clone(),
                         self.endpoint.clone(),
-                        self.material.clone(),
+                        self.credentials.clone(),
                     )
                     .boxed()
                     .shared()

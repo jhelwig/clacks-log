@@ -519,6 +519,16 @@ conditions to PostgreSQL/SQLite storage, automatic collection and recovery
 verification. Numeric operational defaults are implementation choices rather
 than additional product decisions.
 
+### 6.4 Retiring covered recovery alternatives
+
+The server retires a retained recovery reference when the accepted head is
+proved to be the same version or a causal successor. Metadata reclamation
+rechecks recovery references against current evidence, so later evidence can
+retire a reference without a new accepted head. Full discovery filters covered
+recovery alternatives. Divergent alternatives and alternatives with unknown
+ordering remain available for review. An independent exact-version dependency
+still retains and transfers the payload through support discovery.
+
 ## 7. Worked transitions
 
 The examples use short actor/timeline labels for readability. All operations are

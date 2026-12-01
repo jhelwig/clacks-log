@@ -89,31 +89,36 @@ pub async fn install(
     next: EnrollmentBinding,
     outcome: RecoveryDisposition,
 ) -> anyhow::Result<()> {
-    let valid = match (expected, outcome) {
-        (None, RecoveryDisposition::New) => true,
-        (Some(previous), RecoveryDisposition::SameActor) => {
-            previous.actor == next.actor && previous.server == next.server
-        }
-        (Some(previous), RecoveryDisposition::FreshActor { former_actor }) => {
-            previous.actor == former_actor
-                && previous.actor != next.actor
-                && previous.server == next.server
-        }
-        _ => false,
-    };
-    anyhow::ensure!(valid, "enrollment outcome does not match the prior binding");
-    let mut transaction = store.write().await?;
-    identity::bind_in(store, &mut transaction, expected, &next).await?;
-    if let RecoveryDisposition::FreshActor { former_actor } = outcome {
-        sqlx::query_file!(
-            "sql/enrollment/hold_pending.sql",
-            former_actor.to_string(),
-            store.account.to_string()
-        )
-        .execute(&mut *transaction)
-        .await?;
-    }
-    transaction.commit().await?;
-    tracing::info!(event="workspace.enrollment.bound",account_id=%store.account,actor_id=%next.actor,disposition=?outcome);
-    Ok(())
+    store
+        .key_access
+        .scope(async {
+            let valid = match (expected, outcome) {
+                (None, RecoveryDisposition::New) => true,
+                (Some(previous), RecoveryDisposition::SameActor) => {
+                    previous.actor == next.actor && previous.server == next.server
+                }
+                (Some(previous), RecoveryDisposition::FreshActor { former_actor }) => {
+                    previous.actor == former_actor
+                        && previous.actor != next.actor
+                        && previous.server == next.server
+                }
+                _ => false,
+            };
+            anyhow::ensure!(valid, "enrollment outcome does not match the prior binding");
+            let mut transaction = store.write().await?;
+            identity::bind_in(store, &mut transaction, expected, &next).await?;
+            if let RecoveryDisposition::FreshActor { former_actor } = outcome {
+                sqlx::query_file!(
+                    "sql/enrollment/hold_pending.sql",
+                    former_actor.to_string(),
+                    store.account.to_string()
+                )
+                .execute(&mut *transaction)
+                .await?;
+            }
+            transaction.commit().await?;
+            tracing::info!(event="workspace.enrollment.bound",account_id=%store.account,actor_id=%next.actor,disposition=?outcome);
+            Ok(())
+        })
+        .await
 }

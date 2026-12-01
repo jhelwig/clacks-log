@@ -110,37 +110,109 @@ async fn bulk_lookup_obsolete_material_rejection_does_not_stop_replacement() -> 
 }
 
 #[tokio::test]
-async fn bulk_lookup_rate_failure_tracks_actual_configuration_not_reused_version_fields()
--> anyhow::Result<()> {
-    let old = fixture(vec![login(), response(429, "")]).await?;
-    let service = Service::new(old.endpoint.clone()).await?;
-    let outcome = service.client.request(key("W7RATE")).wait().await;
-    let LookupState::Failed(failure) = outcome.as_ref() else {
-        panic!("rate failure");
+async fn bulk_lookup_ignores_rate_failure_from_replaced_configuration() -> anyhow::Result<()> {
+    use super::super::{
+        bulk::report::{BulkDetailOutcome, BulkFailure},
+        failure::LookupFailureKind,
     };
-    let origin = failure.origin.as_ref().unwrap();
-    assert!(service.client.is_current_origin(origin));
-    let replacement = fixture(vec![login(), found()]).await?;
-    {
-        let mut state = service.client.inner.state.lock().unwrap();
-        let Ok(Some(selected)) = &mut state.selected else {
-            panic!("configuration");
-        };
-        selected.origin = Arc::new(());
-        selected.material.login.password = "replacement-with-same-id-and-revision".into();
-        selected.session = ProviderSession::Qrz(QrzSession::new(
-            providers::client()?,
-            replacement.endpoint.clone(),
-            selected.material.clone(),
-        ));
+    use clacks_client_store::{directory::save_settings, protected::WorkspaceKeyProvider};
+    use clacks_model::directory::values::{DirectoryProvider, DirectorySettings};
+
+    /// Provide a fixed key for the disposable workspace's real settings records.
+    struct FixtureKey;
+
+    impl WorkspaceKeyProvider for FixtureKey {
+        fn load(&self, _: &str) -> anyhow::Result<Option<zeroize::Zeroizing<[u8; 32]>>> {
+            Ok(Some(zeroize::Zeroizing::new([42; 32])))
+        }
+
+        fn store(&self, _: &str, _: &[u8; 32]) -> anyhow::Result<()> {
+            anyhow::bail!("the fixture already supplies a key")
+        }
     }
-    assert!(!service.client.is_current_origin(origin));
-    save::contacts::save(&service.store, None, contact(id(1), "OK2CQR"), None).await?;
-    let mut run = service
-        .client
-        .start_bulk([id(1)].into(), watch::channel(()).0)?;
-    assert_eq!(finish(&mut run).await?.counts.new_updated, 1);
-    service.close().await
+
+    let (old, release) =
+        test_support::fixture_with_held_response(vec![login()], response(429, "")).await?;
+    let replacement = fixture(vec![login(), found()]).await?;
+    let folder = tempfile::tempdir()?;
+    let store = ClientStore::create(
+        &folder.path().join("store.sqlite"),
+        Default::default(),
+        Default::default(),
+    )
+    .await?
+    .with_workspace_key_provider(Arc::new(FixtureKey));
+    let old_settings = DirectorySettings {
+        selected: Some(DirectoryProvider::Qrz),
+        qrz: Some(material()),
+        ..Default::default()
+    };
+    let save::SaveOutcome::Saved(basis) = save_settings(&store, None, old_settings).await? else {
+        anyhow::bail!("the first local settings must be saved");
+    };
+    for (n, call) in [(1, "W7RATE"), (2, "OK2CQR")] {
+        save::contacts::save(&store, None, contact(id(n), call), None).await?;
+    }
+    let (client, runtime) = providers::FIXTURE_ENDPOINT
+        .scope(
+            [(DirectoryProvider::Qrz, old.endpoint.clone())].into(),
+            LookupRuntime::new(store.clone(), Default::default()),
+        )
+        .await;
+    let stop = CancellationToken::new();
+    let worker = tokio::spawn(runtime.run(stop.clone()));
+    let mut run = client.start_bulk([id(1), id(2)].into(), watch::channel(()).0)?;
+    requests(&old, 2).await;
+
+    let mut new_login = material();
+    new_login.username = "replacement-fixture".into();
+    let settings = DirectorySettings {
+        selected: Some(DirectoryProvider::Qrz),
+        qrz: Some(new_login),
+        ..Default::default()
+    };
+    assert!(matches!(
+        save_settings(&store, Some(&basis), settings).await?,
+        save::SaveOutcome::Saved(_)
+    ));
+    providers::FIXTURE_ENDPOINT
+        .scope(
+            [(DirectoryProvider::Qrz, replacement.endpoint.clone())].into(),
+            client.refresh_settings(),
+        )
+        .await;
+    release
+        .send(())
+        .expect("the old bulk request is still waiting on its rate-limit response");
+
+    let report = finish(&mut run).await?;
+    assert!(matches!(report.stop, BulkStop::Completed));
+    assert_eq!(
+        report.counts,
+        BulkCounts {
+            failed: 1,
+            new_updated: 1,
+            ..Default::default()
+        }
+    );
+    assert!(report.details.iter().any(|detail| {
+        detail.contact.id == id(1)
+            && matches!(
+                &detail.outcome,
+                BulkDetailOutcome::Failed { failure: BulkFailure::Lookup { failure } }
+                    if failure.kind == LookupFailureKind::RateLimited
+            )
+    }));
+    assert_eq!(lookup_count(&old), 1);
+    assert_eq!(lookup_count(&replacement), 1);
+    let login_body = replacement.login_body()?;
+    assert!(
+        url::form_urlencoded::parse(login_body.as_bytes())
+            .any(|(key, value)| key == "username" && value == "replacement-fixture")
+    );
+    stop.cancel();
+    worker.await??;
+    store.close().await
 }
 
 #[tokio::test]

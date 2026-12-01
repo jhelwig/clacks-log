@@ -154,3 +154,80 @@ fn settings_apply_clears_draft_and_marks_failed_items() -> anyhow::Result<()> {
     assert!(app.query_by_label("Field Day").is_some());
     Ok(())
 }
+
+#[test]
+fn callsign_lookup_removal_is_drafted_until_shared_apply() -> anyhow::Result<()> {
+    use clacks_client_store::identity::WorkspaceStatus;
+    use clacks_model::directory::values::{DirectoryProvider, DirectorySettings};
+    use tokio::sync::{mpsc, watch};
+
+    let mut window = crate::ui::tests::Window::new();
+    let identity = WorkspaceStatus {
+        account: Default::default(),
+        enrolled: false,
+    };
+    window.updates.send_replace(SessionStatus::Ready {
+        identity,
+        synchronization: crate::synchronization::Status::Disconnected,
+        restored_view_from: None,
+        settings_read_error: None,
+    });
+    let (basis, basis_view) = watch::channel(None);
+    window.app.settings_basis = basis_view;
+    let (requests, mut actions) = mpsc::channel(8);
+    window.app.settings_requests = requests;
+    let mut app = mount(window);
+    let context = app.ctx.clone();
+    app.state_mut()
+        .app
+        .dispatch_menu(&context, MenuCommand::OpenSettings);
+    let id = (*app.state().app.settings_intent.borrow())
+        .ok_or_else(|| anyhow::anyhow!("The settings menu should open a draft"))?;
+    basis.send_replace(Some(crate::session::SettingsBasis {
+        id,
+        identity,
+        snapshot: Arc::new(crate::ui::tests::fixtures::snapshot()),
+    }));
+    app.run();
+    app.get_by_label("Callsign lookup").click();
+    app.run_steps(3);
+    let request = actions.try_recv()?;
+    assert!(matches!(request.action, SettingsAction::ReadDirectory));
+    let settings = DirectorySettings {
+        selected: Some(DirectoryProvider::Qrz),
+        qrz: Some(crate::directory::test_support::material()),
+        hamqth: None,
+    };
+    assert!(
+        request
+            .reply
+            .send(SettingsResponse::Directory(
+                crate::directory::settings::View {
+                    basis: None,
+                    settings: settings.clone()
+                }
+            ))
+            .is_ok()
+    );
+    app.run();
+    app.get_by_label("Remove credentials").click();
+    app.run();
+    assert!(actions.try_recv().is_err());
+    app.get_by_label("Apply").click();
+    app.run_steps(3);
+    let request = actions.try_recv()?;
+    let SettingsAction::ApplyDirectory {
+        expected,
+        original,
+        next,
+    } = request.action
+    else {
+        anyhow::bail!("Removing a login should submit the directory draft through Apply");
+    };
+    assert!(expected.is_none());
+    assert_eq!(original, settings);
+    assert_eq!(next.selected, Some(DirectoryProvider::Qrz));
+    assert!(next.qrz.is_none());
+    assert!(next.hamqth.is_none());
+    Ok(())
+}

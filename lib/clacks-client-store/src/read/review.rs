@@ -12,6 +12,8 @@ use clacks_sync::{
 /// Persisted native record category for a review filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordKind {
+    /// Account callsign lookup settings.
+    DirectorySettings,
     /// Recorded contact.
     Qso,
     /// Logbook membership tag.
@@ -50,6 +52,7 @@ impl RecordKind {
     /// Select the fixed schema discriminator for this typed filter.
     fn discriminator(self) -> &'static str {
         match self {
+            Self::DirectorySettings => "directory_settings",
             Self::Qso => "qso",
             Self::Tag => "tag",
             Self::Profile => "profile",
@@ -192,18 +195,27 @@ impl ReadSnapshot {
     /// Read the exact roles and comparison for one identity, even after it settles.
     #[tracing::instrument(skip_all, name = "client_store.review.record", level = "debug", fields(account_id = %self.account, record_id = %key.id))]
     pub async fn review_record(&mut self, key: RecordKey) -> anyhow::Result<Option<ReviewRow>> {
-        anyhow::ensure!(
-            key.account == self.account,
-            "review belongs to another account"
-        );
-        let Some(record) = crate::metadata::client::load(&mut self.transaction, key).await? else {
-            return Ok(None);
-        };
-        Ok(Some(ReviewRow {
-            record,
-            review: crate::metadata::review::load(&mut self.transaction, key).await?,
-            authorization_hold: crate::enrollment::holds::actor_in(&mut self.transaction, key)
-                .await?,
-        }))
+        self.key_access
+            .scope(async {
+                anyhow::ensure!(
+                    key.account == self.account,
+                    "review belongs to another account"
+                );
+                let Some(record) =
+                    crate::metadata::client::load(&mut self.transaction, key).await?
+                else {
+                    return Ok(None);
+                };
+                Ok(Some(ReviewRow {
+                    record,
+                    review: crate::metadata::review::load(&mut self.transaction, key).await?,
+                    authorization_hold: crate::enrollment::holds::actor_in(
+                        &mut self.transaction,
+                        key,
+                    )
+                    .await?,
+                }))
+            })
+            .await
     }
 }

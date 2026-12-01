@@ -21,6 +21,7 @@ thiserror.workspace = true
 tracing.workspace = true
 ulid.workspace = true
 winnow.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 metrics-util.workspace = true

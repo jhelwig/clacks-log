@@ -1,6 +1,7 @@
 //! Accepted envelopes retain native values and their original context.
 
 use super::clock;
+use crate::secrets::keys::WrappingKeys;
 use clacks_sync::record::{AcceptedRecord, RecordKey};
 use sqlx::PgConnection;
 
@@ -8,6 +9,7 @@ use sqlx::PgConnection;
 pub(crate) async fn insert_envelope(
     connection: &mut PgConnection,
     value: &AcceptedRecord,
+    wrapping: Option<&WrappingKeys>,
 ) -> anyhow::Result<i64> {
     let account = value.key().account.to_string();
     let kind = crate::store::payload::kind(value.key().id);
@@ -27,7 +29,8 @@ pub(crate) async fn insert_envelope(
     .fetch_all(&mut *connection)
     .await?
     {
-        let existing = load_envelope(connection, value.key(), candidate.envelope_id).await?;
+        let existing =
+            load_envelope(connection, value.key(), candidate.envelope_id, wrapping).await?;
         if existing == *value {
             return Ok(candidate.envelope_id);
         }
@@ -38,7 +41,9 @@ pub(crate) async fn insert_envelope(
 
     let payload = match payload {
         Some(payload) => payload,
-        None => crate::store::payload::insert(connection, value.key(), value.state()).await?,
+        None => {
+            crate::store::payload::insert(connection, value.key(), value.state(), wrapping).await?
+        }
     };
     let stamp = clock::insert_stamp(connection, value.key(), &value.stamp).await?;
 
@@ -60,6 +65,7 @@ pub(crate) async fn load_envelope(
     connection: &mut PgConnection,
     key: RecordKey,
     envelope: i64,
+    wrapping: Option<&WrappingKeys>,
 ) -> anyhow::Result<AcceptedRecord> {
     let account = key.account.to_string();
     let kind = crate::store::payload::kind(key.id);
@@ -76,7 +82,7 @@ pub(crate) async fn load_envelope(
 
     AcceptedRecord::new(
         key,
-        crate::store::payload::load(connection, key, row.payload_id).await?,
+        crate::store::payload::load(connection, key, row.payload_id, wrapping).await?,
         clock::load_stamp(connection, key, row.stamp_id).await?,
     )
 }

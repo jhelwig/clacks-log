@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH consumed AS (\n    DELETE FROM clacks.directory_material WHERE account_id = $1\n)\nDELETE FROM clacks.directory_configuration WHERE account_id = $1\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "028e9a47044300e09fa9544bc0947f2cda35c79f9426d4c4ae0ffc103950da08"
+}
