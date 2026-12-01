@@ -87,15 +87,32 @@ jobs:
             PasswordAuthentication no
             KbdInteractiveAuthentication no
           EOF
+      - name: Stage the Tailscale credential
+        id: tailscale-credential
+        if: steps.eligible.outputs.deploy == 'true'
+        env:
+          TAILSCALE_OAUTH_SECRET: ${{ secrets.CLACKS_TS_OAUTH_SECRET }}
+        run: |
+          set +x
+          test -n "$TAILSCALE_OAUTH_SECRET"
+          umask 077
+          credential=$(mktemp "$RUNNER_TEMP/clacks-tailscale.XXXXXXXX")
+          printf 'path=%s\n' "$credential" >> "$GITHUB_OUTPUT"
+          # Keep the OAuth secret out of sudo's command logs.
+          printf '%s?preauthorized=true&ephemeral=true\n' "$TAILSCALE_OAUTH_SECRET" > "$credential"
       - name: Join the private deployment network
         if: steps.eligible.outputs.deploy == 'true'
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
-          oauth-client-id: ${{ secrets.CLACKS_TS_OAUTH_CLIENT_ID }}
-          oauth-secret: ${{ secrets.CLACKS_TS_OAUTH_SECRET }}
-          tags: tag:clacks-deploy
+          authkey: file:${{ steps.tailscale-credential.outputs.path }}
+          args: --advertise-tags=tag:clacks-deploy
           version: '1.104.4'
           use-cache: 'false'
+      - name: Remove the Tailscale credential file
+        if: always() && steps.tailscale-credential.outputs.path != ''
+        env:
+          CREDENTIAL_FILE: ${{ steps.tailscale-credential.outputs.path }}
+        run: rm -f -- "$CREDENTIAL_FILE"
       - name: Deploy and verify the exact tested revision
         if: steps.eligible.outputs.deploy == 'true'
         env:
