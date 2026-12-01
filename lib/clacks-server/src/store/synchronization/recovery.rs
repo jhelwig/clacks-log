@@ -1,6 +1,7 @@
 //! Guarded installation of previously accepted state and exceptional history boundaries.
 
 use super::{context, install, install_accepted};
+use crate::secrets::keys::WrappingKeys;
 use crate::{
     enrollment::AuthorizedClient,
     store::{
@@ -34,6 +35,7 @@ pub(crate) fn covers_alternative(
 pub(super) async fn retire_covered(
     connection: &mut sqlx::PgConnection,
     head: &AcceptedRecord,
+    wrapping: Option<&WrappingKeys>,
 ) -> anyhow::Result<()> {
     let key = head.key();
     let owner = key.account.to_string();
@@ -49,7 +51,7 @@ pub(super) async fn retire_covered(
     let mut covered = Vec::new();
     for row in retained {
         let alternative =
-            metadata::accepted::load_envelope(connection, key, row.envelope_id).await?;
+            metadata::accepted::load_envelope(connection, key, row.envelope_id, wrapping).await?;
         if covers_alternative(head, &alternative, &interpretation.view())? {
             covered.push(row.envelope_id);
         }
@@ -154,8 +156,17 @@ pub(crate) async fn negotiate(
             forked = true;
         }
     }
+    let converted = crate::store::directory::migrate_locked(
+        &mut transaction,
+        client.account,
+        store.wrapping.as_deref(),
+    )
+    .await?;
     transaction.commit().await?;
-    if forked {
+    if converted {
+        crate::store::directory::log_migration(client.account);
+    }
+    if forked || converted {
         let _ = store.changes.send(client.account);
     }
     Ok(())
@@ -171,12 +182,13 @@ pub(crate) async fn install_returned(
     client: &AuthorizedClient,
     incoming: &AcceptedRecord,
     original: Option<&OriginalBasis>,
+    wrapping: Option<&WrappingKeys>,
 ) -> anyhow::Result<RecoveredDecision> {
     anyhow::ensure!(
         incoming.key().account == client.account,
         "accepted return crosses account"
     );
-    let loaded = context::load(connection, incoming.key(), incoming.state(), &[]).await?;
+    let loaded = context::load(connection, incoming.key(), incoming.state(), &[], wrapping).await?;
     let decision = clacks_sync::recovery::plan_recovered_install(
         incoming,
         original,
@@ -205,7 +217,7 @@ pub(crate) async fn install_returned(
         ));
     }
     // Retaining an envelope is not installing a head or certifying a complete prefix.
-    metadata::accepted::insert_envelope(connection, incoming).await?;
+    metadata::accepted::insert_envelope(connection, incoming, wrapping).await?;
     match &decision {
         RecoveredDecision::Install {
             envelope,
@@ -213,9 +225,9 @@ pub(crate) async fn install_returned(
             next_account,
             ..
         } => {
-            install_accepted(connection, envelope, journal, next_account).await?;
+            install_accepted(connection, envelope, journal, next_account, wrapping).await?;
         }
-        RecoveredDecision::Reconciled(commit) => install(connection, commit).await?,
+        RecoveredDecision::Reconciled(commit) => install(connection, commit, wrapping).await?,
         _ => {}
     }
     Ok(decision)

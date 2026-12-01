@@ -1,5 +1,6 @@
 //! Sufficient service support and coupled effects accompanying accepted discovery input.
 
+use crate::secrets::keys::WrappingKeys;
 use crate::store::{metadata, synchronization::context};
 use clacks_sync::{
     account::AccountMetadata,
@@ -18,6 +19,7 @@ pub(crate) async fn load(
     heads: &mut Vec<AcceptedRecord>,
     support: &mut Vec<AcceptedRecord>,
     require_complete: bool,
+    wrapping: Option<&WrappingKeys>,
 ) -> anyhow::Result<Vec<CoupledRequirement>> {
     let interpretation = metadata::account::interpretation(connection, account.account).await?;
 
@@ -89,7 +91,7 @@ pub(crate) async fn load(
         for key in keys {
             if !heads.iter().any(|value| value.key() == key)
                 && let Observation::Accepted(value) =
-                    context::observation(connection, account, key).await?
+                    context::observation(connection, account, key, wrapping).await?
             {
                 heads.push(value.clone());
                 if !values.contains(&value) {
@@ -101,7 +103,7 @@ pub(crate) async fn load(
             let reference = requirement.reference();
             if matches!(requirement, SupportRequirement::CoveredEffect(_))
                 && let Observation::Accepted(current) =
-                    context::observation(connection, account, reference.key).await?
+                    context::observation(connection, account, reference.key, wrapping).await?
                 && !values.contains(&current)
             {
                 support.push(current.clone());
@@ -121,7 +123,7 @@ pub(crate) async fn load(
             }
 
             if !represented {
-                match context::exact(connection, reference).await? {
+                match context::exact(connection, reference, wrapping).await? {
                     Some(value) => {
                         support.push(value.clone());
                         values.push(value);

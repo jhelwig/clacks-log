@@ -5,13 +5,14 @@ use super::{
     cache::State,
 };
 use crate::directory::providers::{ProviderError, ProviderLookup, ProviderSession};
-use clacks_client_store::{identity::EnrollmentBinding, store::ClientStore};
+use clacks_client_store::store::ClientStore;
 use clacks_model::{
-    directory::values::{DirectorySnapshot, DirectorySnapshotFields, LookupKey},
+    directory::values::{
+        DirectoryProvider, DirectorySettings, DirectorySnapshot, DirectorySnapshotFields, LookupKey,
+    },
     ids::LookupId,
     scalar::UtcTimestamp,
 };
-use clacks_sync::protocol::directory::ProvisionedConfiguration;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tokio::{sync::watch, time::Instant};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -20,29 +21,21 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 pub(crate) struct LookupRuntime {
     /// Shared provider/cache resources, never a registry of QSO consumers.
     client: LookupClient,
-    /// Current protected enrollment account.
-    binding: watch::Receiver<Option<EnrollmentBinding>>,
-    /// Last installed provider configuration.
-    installed: watch::Receiver<Option<ProvisionedConfiguration>>,
 }
 
 impl LookupRuntime {
     /// Initialize available configuration before consumers receive the client.
     pub async fn new(
         store: ClientStore,
-        binding: watch::Receiver<Option<EnrollmentBinding>>,
-        installed: watch::Receiver<Option<ProvisionedConfiguration>>,
         context: Arc<OnceLock<eframe::egui::Context>>,
     ) -> (LookupClient, Self) {
-        let selected = selection(binding.borrow().as_ref(), installed.borrow().as_ref());
-        Self::with_selection(store, binding, installed, context, selected)
+        let selected = stored_selection(&store).await;
+        Self::with_selection(store, context, selected)
     }
 
     /// Compose the same runtime with an already resolved concrete provider session.
     pub(super) fn with_selection(
         store: ClientStore,
-        binding: watch::Receiver<Option<EnrollmentBinding>>,
-        installed: watch::Receiver<Option<ProvisionedConfiguration>>,
         context: Arc<OnceLock<eframe::egui::Context>>,
         selected: Result<Option<Selected>, String>,
     ) -> (LookupClient, Self) {
@@ -55,37 +48,15 @@ impl LookupRuntime {
                 stop: CancellationToken::new(),
                 context,
                 configuration: watch::channel(()).0,
+                settings_refresh: Default::default(),
             }),
         };
-        (
-            client.clone(),
-            Self {
-                client,
-                binding,
-                installed,
-            },
-        )
+        (client.clone(), Self { client })
     }
 
     /// Observe actual installed material and join every owned task before store closure.
-    pub async fn run(mut self, stop: CancellationToken) -> anyhow::Result<()> {
-        let mut binding_open = true;
-        let mut installation_open = true;
-        loop {
-            tokio::select! {
-                _ = stop.cancelled() => break,
-                result = self.binding.changed(), if binding_open => {
-                    if result.is_err() { binding_open = false; continue; }
-                    self.binding.borrow_and_update();
-                    self.install();
-                }
-                result = self.installed.changed(), if installation_open => {
-                    if result.is_err() { installation_open = false; continue; }
-                    self.installed.borrow_and_update();
-                    self.install();
-                }
-            }
-        }
+    pub async fn run(self, stop: CancellationToken) -> anyhow::Result<()> {
+        stop.cancelled().await;
         if let Ok(mut state) = self.client.inner.state.lock() {
             state.closed = true;
         }
@@ -94,17 +65,17 @@ impl LookupRuntime {
         self.client.inner.tasks.wait().await;
         Ok(())
     }
+}
 
-    /// Replace dispatch configuration without erasing eligible station information.
-    fn install(&self) {
-        let next = selection(
-            self.binding.borrow().as_ref(),
-            self.installed.borrow().as_ref(),
-        );
-        if let Ok(mut state) = self.client.inner.state.lock() {
+/// Reload the durable working settings after a save or completed exchange.
+impl LookupClient {
+    pub(crate) async fn refresh_settings(&self) {
+        let _refresh = self.inner.settings_refresh.lock().await;
+        let next = stored_selection(&self.inner.store).await;
+        if let Ok(mut state) = self.inner.state.lock() {
             if let (Ok(Some(current)), Ok(Some(next))) = (&state.selected, &next)
                 && current.provider == next.provider
-                && current.material == next.material
+                && current.credentials == next.credentials
             {
                 return;
             }
@@ -112,36 +83,46 @@ impl LookupRuntime {
                 return;
             }
             state.selected = next;
+            if let Ok(selection) = &state.selected {
+                tracing::info!(
+                    event = "directory.configuration.installed",
+                    account_id = %self.inner.store.account_id(),
+                    provider = ?selection.as_ref().map(|selected| selected.provider),
+                );
+            }
         }
-        self.client.inner.configuration.send_replace(());
-        if let Some(context) = self.client.inner.context.get() {
+        self.inner.configuration.send_replace(());
+        if let Some(context) = self.inner.context.get() {
             context.request_repaint();
         }
     }
 }
 
-/// Resolve account-scoped provider selection and protected material.
-fn selection(
-    binding: Option<&EnrollmentBinding>,
-    installed: Option<&ProvisionedConfiguration>,
-) -> Result<Option<Selected>, String> {
-    let (Some(binding), Some(installed)) = (binding, installed) else {
+/// Read the same durable settings used by the desktop editor.
+async fn stored_selection(store: &ClientStore) -> Result<Option<Selected>, String> {
+    let view = crate::directory::settings::load(store)
+        .await
+        .map_err(|_| "Callsign lookup settings could not be read.".to_owned())?;
+    selection(view.settings)
+}
+
+fn selection(settings: DirectorySettings) -> Result<Option<Selected>, String> {
+    let Some(provider) = settings.selected else {
         return Ok(None);
     };
-    if binding.account != installed.account {
-        return Err("Directory installation belongs to another account".into());
-    }
-    let (Some(provider), Some(material)) =
-        (installed.configuration.selected, installed.material.clone())
-    else {
+    let credentials = match provider {
+        DirectoryProvider::Qrz => settings.qrz,
+        DirectoryProvider::HamQth => settings.hamqth,
+    };
+    let Some(credentials) = credentials else {
         return Ok(None);
     };
-    let session = ProviderSession::new(provider, material.clone()).map_err(|_| {
+    let session = ProviderSession::new(provider, credentials.clone()).map_err(|_| {
         "Directory configuration could not be used; retry directory storage.".to_string()
     })?;
     Ok(Some(Selected {
         origin: Arc::new(()),
-        material,
+        credentials,
         provider,
         session,
         paused: false,
@@ -267,8 +248,7 @@ pub(super) async fn fetch(
         && let Ok(mut current) = inner.state.lock()
     {
         if let Ok(Some(current)) = &mut current.selected
-            && current.provider == selected.provider
-            && current.material == selected.material
+            && Arc::ptr_eq(&current.origin, &selected.origin)
         {
             if matches!(outcome.as_ref(), LookupState::PausedAuthentication) {
                 current.paused = true;

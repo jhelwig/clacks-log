@@ -171,7 +171,7 @@ async fn tag_deletion_checks_current_reverse_references() -> anyhow::Result<()> 
     let interpretation =
         super::super::metadata::account::interpretation(&mut read, key.account).await?;
     let clacks_sync::record::Observation::Accepted(distributed) =
-        super::super::synchronization::context::observation(&mut read, &current, key).await?
+        super::super::synchronization::context::observation(&mut read, &current, key, None).await?
     else {
         anyhow::bail!("missing distributed deletion");
     };
@@ -542,7 +542,7 @@ async fn returned_coupled_effects_wait_for_support_and_keep_original_stamps() ->
     assert_ne!(current.head.timeline, restored.head.timeline);
     assert_eq!(current.head.revision, 0);
     assert!(matches!(
-        super::super::synchronization::context::observation(&mut read, &current, first.key())
+        super::super::synchronization::context::observation(&mut read, &current, first.key(), None)
             .await?,
         Observation::Absent { .. }
     ));
@@ -565,8 +565,13 @@ async fn returned_coupled_effects_wait_for_support_and_keep_original_stamps() ->
     );
     for value in [first, second] {
         assert_eq!(
-            super::super::synchronization::context::observation(&mut read, &current, value.key())
-                .await?,
+            super::super::synchronization::context::observation(
+                &mut read,
+                &current,
+                value.key(),
+                None
+            )
+            .await?,
             Observation::Accepted(value)
         );
     }

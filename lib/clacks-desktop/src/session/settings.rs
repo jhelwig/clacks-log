@@ -30,6 +30,14 @@ use tokio::sync::oneshot;
 
 /// An owned application operation, independent of the lifecycle command channel.
 pub(crate) enum SettingsAction {
+    /// Read the protected working value and its exact editor basis.
+    ReadDirectory,
+    /// Save directory settings against the record shown when editing started.
+    ApplyDirectory {
+        expected: Option<ClientRecord>,
+        original: clacks_model::directory::values::DirectorySettings,
+        next: clacks_model::directory::values::DirectorySettings,
+    },
     /// Read account-wide pending work and actual comparisons.
     Review(review::ReviewAction),
     /// Read or edit account-owned contact working state.
@@ -89,6 +97,10 @@ pub(crate) struct SettingsRequest {
 /// Authoritative operation outcome delivered independently from view refresh.
 #[derive(Debug)]
 pub(crate) enum SettingsResponse {
+    /// Protected settings and version shown by the directory editor.
+    Directory(crate::directory::settings::View),
+    /// Guarded directory save outcome.
+    ApplyDirectory(crate::directory::settings::ApplyOutcome),
     /// Snapshot result for the originating review view.
     Review(review::ReviewResponse),
     /// Authoritative contact result.
@@ -139,11 +151,37 @@ pub(super) async fn execute(
     mut request: SettingsRequest,
     lookup: Option<crate::directory::lookup::LookupClient>,
     changes: tokio::sync::watch::Sender<()>,
+    directory_upgrade: &crate::directory::settings::UpgradeGate,
 ) -> Option<Completion> {
     let account = store.account_id();
     let action_kind = request.action.diagnostic_name();
+    let refresh_lookup = match &request.action {
+        SettingsAction::ReadDirectory | SettingsAction::ApplyDirectory { .. } => lookup.clone(),
+        SettingsAction::Review(review::ReviewAction::Resolve { expected, .. })
+            if expected.key().id == clacks_sync::record::RecordId::DirectorySettings =>
+        {
+            lookup.clone()
+        }
+        _ => None,
+    };
 
     let result = match request.action {
+        SettingsAction::ReadDirectory => crate::directory::settings::load(&store)
+            .await
+            .map(SettingsResponse::Directory),
+        SettingsAction::ApplyDirectory {
+            expected,
+            original,
+            next,
+        } => crate::directory::settings::save(
+            &store,
+            directory_upgrade,
+            expected.as_ref(),
+            original,
+            next,
+        )
+        .await
+        .map(SettingsResponse::ApplyDirectory),
         SettingsAction::Review(action) => review::execute(&store, action)
             .await
             .map(SettingsResponse::Review),
@@ -233,6 +271,9 @@ pub(super) async fn execute(
             });
         }
     };
+    if let Some(lookup) = refresh_lookup {
+        lookup.refresh_settings().await;
+    }
     Some(complete(request.reply, response, &store, &action_kind).await)
 }
 
@@ -244,6 +285,11 @@ pub(super) async fn complete(
     action_kind: &str,
 ) -> Completion {
     let snapshot = match &response {
+        SettingsResponse::Directory(..)
+        | SettingsResponse::ApplyDirectory(
+            crate::directory::settings::ApplyOutcome::Stale
+            | crate::directory::settings::ApplyOutcome::Invalid(_),
+        ) => None,
         SettingsResponse::Review(
             review::ReviewResponse::Page { .. }
             | review::ReviewResponse::Record { .. }
@@ -284,6 +330,8 @@ impl SettingsAction {
     /// Compose the containing action with its local operation name, without payloads.
     pub(crate) fn diagnostic_name(&self) -> std::borrow::Cow<'static, str> {
         match self {
+            Self::ReadDirectory => "read_directory".into(),
+            Self::ApplyDirectory { .. } => "apply_directory".into(),
             Self::Review(action) => format!("review.{}", action.diagnostic_name()).into(),
             Self::Contacts(action) => format!("contacts.{}", action.diagnostic_name()).into(),
             Self::Logbooks(action) => format!("logbooks.{}", action.diagnostic_name()).into(),
@@ -301,13 +349,17 @@ impl SettingsAction {
     pub(crate) fn is_shared_write(&self) -> bool {
         matches!(
             self,
-            Self::Review(
-                review::ReviewAction::Resolve { .. } | review::ReviewAction::RetryDeletion { .. }
-            ) | Self::Contacts(
-                contacts::ContactAction::Save { .. }
-                    | contacts::ContactAction::Delete { .. }
-                    | contacts::ContactAction::ChangeMembership(_)
-            ) | Self::ApplyAccountChanges(_)
+            Self::ApplyDirectory { .. }
+                | Self::Review(
+                    review::ReviewAction::Resolve { .. }
+                        | review::ReviewAction::RetryDeletion { .. }
+                )
+                | Self::Contacts(
+                    contacts::ContactAction::Save { .. }
+                        | contacts::ContactAction::Delete { .. }
+                        | contacts::ContactAction::ChangeMembership(_)
+                )
+                | Self::ApplyAccountChanges(_)
                 | Self::SaveProfile { .. }
                 | Self::SaveEquipment { .. }
                 | Self::DeleteProfile { .. }

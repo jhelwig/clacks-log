@@ -2,7 +2,7 @@
 
 pub(crate) mod credentials;
 pub(crate) mod providers;
-pub(crate) mod provisioning;
+pub(crate) mod settings;
 
 pub(crate) mod lookup;
 #[cfg(test)]

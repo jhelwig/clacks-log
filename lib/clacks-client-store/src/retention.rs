@@ -108,19 +108,24 @@ pub(crate) async fn seal_pending(
 /// Database errors leave the committed receipt intact and are returned to the caller.
 #[tracing::instrument(skip_all, name="client_store.sync.metadata.reclaim", level="debug", fields(account_id=%store.account))]
 pub async fn reclaim_completed_cycle(store: &crate::store::ClientStore) -> anyhow::Result<()> {
-    let started = std::time::Instant::now();
-    let result = reclaim::batch(store).await;
-    let outcome = match &result {
-        Ok(true) => "reclaimed",
-        Ok(false) => "unchanged",
-        Err(_) => "failed",
-    };
+    store
+        .key_access
+        .scope(async {
+            let started = std::time::Instant::now();
+            let result = reclaim::batch(store).await;
+            let outcome = match &result {
+                Ok(true) => "reclaimed",
+                Ok(false) => "unchanged",
+                Err(_) => "failed",
+            };
 
-    metrics::histogram!(
-        METADATA_RECLAIM_DURATION_METRIC,
-        "outcome" => outcome
-    )
-    .record(started.elapsed().as_secs_f64());
+            metrics::histogram!(
+                METADATA_RECLAIM_DURATION_METRIC,
+                "outcome" => outcome
+            )
+            .record(started.elapsed().as_secs_f64());
 
-    result.map(|_| ())
+            result.map(|_| ())
+        })
+        .await
 }

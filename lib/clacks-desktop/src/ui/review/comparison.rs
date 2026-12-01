@@ -439,7 +439,11 @@ impl ReviewEditor {
             self.draft.confirm(field);
             self.validation.edited(now);
         } else if self.draft.needs_choice(field) {
-            ui.weak("Choose a source or enter a value.");
+            ui.weak(if matches!(field, FieldId::Directory(_)) {
+                "Choose a source."
+            } else {
+                "Choose a source or enter a value."
+            });
         }
     }
 }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT k.key_version AS version, k.active, k.wrapping_key_reference,\n       (SELECT count(*) FROM clacks.desktop_authorization_codes c WHERE c.account_id = k.account_id AND c.receipt_key_version = k.key_version) AS \"receipts!\",\n       (SELECT count(*) FROM clacks.directory_material d WHERE d.account_id = k.account_id AND d.account_key_version = k.key_version) AS \"directory_values!\"\nFROM clacks.account_encryption_keys k WHERE k.account_id = $1 ORDER BY k.key_version\n",
+  "query": "SELECT k.key_version AS version, k.active, k.wrapping_key_reference,\n       (SELECT count(*) FROM clacks.desktop_authorization_codes c WHERE c.account_id = k.account_id AND c.receipt_key_version = k.key_version) AS \"receipts!\",\n       ((SELECT count(*) FROM clacks.directory_material d WHERE d.account_id = k.account_id AND d.account_key_version = k.key_version)\n        + (SELECT count(*) FROM clacks.directory_settings_payload d WHERE d.account = k.account_id AND d.account_key_version = k.key_version)) AS \"directory_values!\"\nFROM clacks.account_encryption_keys k WHERE k.account_id = $1 ORDER BY k.key_version\n",
   "describe": {
     "columns": [
       {
@@ -62,5 +62,5 @@
       null
     ]
   },
-  "hash": "cfe525e3f452a17095f57e2d518453cc0d687e2c9efd7d251299dc2377ebeb4c"
+  "hash": "b0081f1a695021a886bdf271793e8b6b44897b3f3f7f2380bbc64b5669adea2e"
 }

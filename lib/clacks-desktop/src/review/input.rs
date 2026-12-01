@@ -44,6 +44,11 @@ pub(crate) enum FieldInput {
         /// Explicit contribution of the tag.
         value: clacks_model::tag::AutomaticUploadPolicy,
     },
+    /// Read-only callsign lookup value for a source-only choice.
+    DirectoryDisplay {
+        /// Provider label, saved username and status, or absence message.
+        caption: String,
+    },
     /// Direct resolved membership; never a mixed selection of contacts.
     Membership {
         /// Complete set that will be saved.
@@ -107,6 +112,7 @@ impl FieldInput {
                 .map(|id| id.to_string())
                 .unwrap_or_else(|| "No default".into()),
             Self::Policy { value } => format!("{value:?}"),
+            Self::DirectoryDisplay { caption } => caption.clone(),
             Self::Membership { tags } => {
                 if tags.is_empty() {
                     "Untagged".into()

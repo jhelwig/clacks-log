@@ -1,6 +1,7 @@
 //! Durable returned facts, incomplete support and atomic coupled recovery effects.
 
 use super::{context, recovery};
+use crate::secrets::keys::WrappingKeys;
 use crate::{
     enrollment::AuthorizedClient,
     store::{
@@ -136,7 +137,9 @@ pub(crate) async fn receive(
             value.key().account == client.account,
             "returned value crosses account"
         );
-        let id = metadata::accepted::insert_envelope(&mut transaction, value).await?;
+        let id =
+            metadata::accepted::insert_envelope(&mut transaction, value, store.wrapping.as_deref())
+                .await?;
         sqlx::query_file!(
             "sql/recovery/stage.sql",
             client.account.to_string(),
@@ -181,8 +184,15 @@ pub(crate) async fn receive(
             account: client.account,
             id: payload::record_id(&row.kind, &row.record_id)?,
         };
-        incoming
-            .push(metadata::accepted::load_envelope(&mut transaction, key, row.envelope_id).await?);
+        incoming.push(
+            metadata::accepted::load_envelope(
+                &mut transaction,
+                key,
+                row.envelope_id,
+                store.wrapping.as_deref(),
+            )
+            .await?,
+        );
     }
     let mut available = incoming.clone();
     let mut support = Vec::new();
@@ -192,12 +202,20 @@ pub(crate) async fn receive(
         &mut available,
         &mut support,
         false,
+        store.wrapping.as_deref(),
     )
     .await?;
     available.extend(support);
     let mut heads = BTreeMap::new();
     for value in &available {
-        let loaded = context::load(&mut transaction, value.key(), value.state(), &[]).await?;
+        let loaded = context::load(
+            &mut transaction,
+            value.key(),
+            value.state(),
+            &[],
+            store.wrapping.as_deref(),
+        )
+        .await?;
         // Acceptance references include exact historical facts. Only actual current
         // observations belong in the semantic-head input to readiness.
         for key in
@@ -205,7 +223,8 @@ pub(crate) async fn receive(
         {
             if let std::collections::btree_map::Entry::Vacant(entry) = heads.entry(key)
                 && let Observation::Accepted(value) =
-                    context::observation(&mut transaction, &current, key).await?
+                    context::observation(&mut transaction, &current, key, store.wrapping.as_deref())
+                        .await?
             {
                 entry.insert(value);
             }
@@ -279,7 +298,15 @@ pub(crate) async fn receive(
                 break;
             };
             let value = pending.remove(index);
-            match recovery::install_returned(&mut nested, client, &value, None).await? {
+            match recovery::install_returned(
+                &mut nested,
+                client,
+                &value,
+                None,
+                store.wrapping.as_deref(),
+            )
+            .await?
+            {
                 RecoveredDecision::Review(input) => reviews.push(input),
                 RecoveredDecision::DeferredService { .. } => {
                     deferred = true;
@@ -298,10 +325,15 @@ pub(crate) async fn receive(
             continue;
         }
         for value in &group {
-            let id = metadata::accepted::insert_envelope(&mut transaction, value).await?;
+            let id = metadata::accepted::insert_envelope(
+                &mut transaction,
+                value,
+                store.wrapping.as_deref(),
+            )
+            .await?;
             if !reviews.is_empty()
                 && !matches!(
-                    context::observation(&mut transaction, &current, value.key()).await?,
+                    context::observation(&mut transaction, &current, value.key(), store.wrapping.as_deref()).await?,
                     Observation::Accepted(head)
                         if recovery::covers_alternative(&head, value, &interpretation.view())?
                 )
@@ -364,7 +396,9 @@ pub(crate) async fn complete_return(
     let interpretation = account::interpretation(&mut transaction, client.account).await?;
     let mut installed = Vec::new();
     for required in &receipt.records {
-        installed.extend(installed_heads(&mut transaction, required.key).await?);
+        installed.extend(
+            installed_heads(&mut transaction, required.key, store.wrapping.as_deref()).await?,
+        );
     }
     let completed = match clacks_sync::transfer::receipt::finish_receipt(
         receipt,
@@ -428,6 +462,7 @@ pub(crate) async fn complete_return(
 async fn installed_heads(
     connection: &mut sqlx::PgConnection,
     key: clacks_sync::record::RecordKey,
+    wrapping: Option<&WrappingKeys>,
 ) -> anyhow::Result<Vec<clacks_sync::record::AcceptedRecord>> {
     let mut values = Vec::new();
     for row in sqlx::query_file!(
@@ -440,8 +475,13 @@ async fn installed_heads(
     .await?
     {
         values.push(
-            crate::store::metadata::accepted::load_envelope(connection, key, row.envelope_id)
-                .await?,
+            crate::store::metadata::accepted::load_envelope(
+                connection,
+                key,
+                row.envelope_id,
+                wrapping,
+            )
+            .await?,
         );
     }
     Ok(values)

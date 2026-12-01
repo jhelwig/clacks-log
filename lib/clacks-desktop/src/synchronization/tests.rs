@@ -27,15 +27,6 @@ use clacks_sync::{
 use futures_util::SinkExt;
 use tokio_util::sync::CancellationToken;
 
-/// Remove only the directory entry owned by a temporary synchronized workspace.
-struct DirectoryEntry(String);
-
-impl Drop for DirectoryEntry {
-    fn drop(&mut self) {
-        let _ = crate::directory::credentials::remove(&self.0);
-    }
-}
-
 /// Check negotiation/scope and a committed proposal whose response is not installed locally.
 #[tokio::test]
 async fn endpoint_scope_and_lost_proposal_response_preserve_client_state() -> anyhow::Result<()> {
@@ -54,8 +45,8 @@ async fn endpoint_scope_and_lost_proposal_response_preserve_client_state() -> an
         let connection = super::ConnectionContext {
             stop: stop.clone(),
             gate: Default::default(),
+            directory_upgrade: Default::default(),
             trace: opentelemetry::trace::SpanContext::empty_context(),
-            directory: tokio::sync::watch::channel(None).0,
         };
 
         let directory = tempfile::tempdir()?;

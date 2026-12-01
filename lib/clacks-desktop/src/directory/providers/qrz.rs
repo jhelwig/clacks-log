@@ -6,8 +6,8 @@ use super::{
     mapping::{self, StationFields},
     transport,
 };
+use clacks_model::directory::values::DirectoryLogin;
 use clacks_model::directory::values::{DirectoryFacts, LookupKey};
-use clacks_sync::protocol::directory::DirectoryMaterial;
 use futures_util::FutureExt;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -21,7 +21,7 @@ pub(crate) struct QrzSession {
     /// Fixed production endpoint or ordinary local fixture endpoint.
     endpoint: url::Url,
     /// Captured login version for this session owner.
-    material: DirectoryMaterial,
+    credentials: DirectoryLogin,
     /// Last returned session key, replaced whenever the provider rotates it.
     authentication: Arc<Mutex<Authentication>>,
 }
@@ -55,12 +55,12 @@ impl QrzSession {
     pub(crate) fn new(
         client: reqwest::Client,
         endpoint: url::Url,
-        material: DirectoryMaterial,
+        credentials: DirectoryLogin,
     ) -> Self {
         Self {
             client,
             endpoint,
-            material,
+            credentials,
             authentication: Default::default(),
         }
     }
@@ -70,13 +70,13 @@ impl QrzSession {
     async fn login(
         client: reqwest::Client,
         endpoint: url::Url,
-        material: DirectoryMaterial,
+        credentials: DirectoryLogin,
     ) -> Result<Zeroizing<String>, ProviderError> {
         let response = client
             .post(endpoint.clone())
             .form(&[
-                ("username", material.login.username.as_str()),
-                ("password", material.login.password.as_str()),
+                ("username", credentials.username.as_str()),
+                ("password", credentials.password.as_str()),
                 (
                     "agent",
                     concat!("Clacks-Log/", env!("CLACKS_DESKTOP_VERSION")),
@@ -109,7 +109,7 @@ impl QrzSession {
                     Self::login(
                         self.client.clone(),
                         self.endpoint.clone(),
-                        self.material.clone(),
+                        self.credentials.clone(),
                     )
                     .boxed()
                     .shared()

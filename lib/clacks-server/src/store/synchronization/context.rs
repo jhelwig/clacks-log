@@ -1,5 +1,6 @@
 //! Account-locked native acceptance inputs loaded from the same PostgreSQL transaction.
 
+use crate::secrets::keys::WrappingKeys;
 use crate::store::{
     metadata::{self, account, lineage::Interpretation},
     payload,
@@ -22,7 +23,7 @@ use sqlx::PgConnection;
 use std::collections::BTreeSet;
 
 /// Owned rows backing the core's borrowed input for one transaction.
-pub(super) struct AcceptanceContext {
+pub(in crate::store) struct AcceptanceContext {
     /// Current account head and complete represented coverage.
     pub account: AccountMetadata,
     /// Actual current client lifecycle and acknowledgments.
@@ -41,7 +42,7 @@ pub(super) struct AcceptanceContext {
 
 impl AcceptanceContext {
     /// Borrow the loaded rows without changing their native transition meaning.
-    pub(super) fn input(&self) -> AcceptanceInput<'_> {
+    pub(in crate::store) fn input(&self) -> AcceptanceInput<'_> {
         AcceptanceInput {
             destination_registry: self.registry.as_ref(),
             bindings: &self.bindings,
@@ -58,6 +59,7 @@ pub(crate) async fn observation(
     connection: &mut PgConnection,
     account: &AccountMetadata,
     key: RecordKey,
+    wrapping: Option<&WrappingKeys>,
 ) -> anyhow::Result<Observation> {
     anyhow::ensure!(
         account.account == key.account,
@@ -71,7 +73,7 @@ pub(crate) async fn observation(
         .await?
     {
         Some(row) => Ok(Observation::Accepted(
-            metadata::accepted::load_envelope(connection, key, row.envelope_id).await?,
+            metadata::accepted::load_envelope(connection, key, row.envelope_id, wrapping).await?,
         )),
         None => Ok(Observation::Absent {
             key,
@@ -84,6 +86,7 @@ pub(crate) async fn observation(
 pub(crate) async fn exact(
     connection: &mut PgConnection,
     reference: &VersionReference,
+    wrapping: Option<&WrappingKeys>,
 ) -> anyhow::Result<Option<AcceptedRecord>> {
     let key = reference.key;
     let owner = key.account.to_string();
@@ -104,7 +107,8 @@ pub(crate) async fn exact(
     .fetch_all(&mut *connection)
     .await?
     {
-        let value = metadata::accepted::load_envelope(connection, key, row.envelope_id).await?;
+        let value =
+            metadata::accepted::load_envelope(connection, key, row.envelope_id, wrapping).await?;
         if value.stamp == reference.stamp
             && matches!(value.state(), RecordState::Deleted) == reference.deleted
         {
@@ -115,16 +119,17 @@ pub(crate) async fn exact(
 }
 
 /// Load target, prerequisites, namespace and binding observations under the caller's account lock.
-pub(super) async fn load(
+pub(in crate::store) async fn load(
     connection: &mut PgConnection,
     key: RecordKey,
     state: &RecordState,
     dependencies: &[clacks_sync::client::VersionCondition],
+    wrapping: Option<&WrappingKeys>,
 ) -> anyhow::Result<AcceptanceContext> {
     let account = account::load(connection, key.account).await?;
     let membership = crate::enrollment::membership::snapshot(connection, &account).await?;
     let interpretation = account::interpretation(connection, key.account).await?;
-    let current = observation(connection, &account, key).await?;
+    let current = observation(connection, &account, key, wrapping).await?;
     let mut keys: BTreeSet<_> = clacks_sync::acceptance::required_references(key, state)
         .into_iter()
         .chain(dependencies.iter().map(|value| value.key()))
@@ -152,13 +157,13 @@ pub(super) async fn load(
             reference.account == key.account,
             "reference crosses account"
         );
-        references.push(observation(connection, &account, reference).await?);
+        references.push(observation(connection, &account, reference, wrapping).await?);
     }
     let mut registry = None;
     let mut bindings = Vec::new();
     if let Some(service) = service {
         for required in &service.support.required {
-            if let Some(value) = exact(connection, required.reference()).await? {
+            if let Some(value) = exact(connection, required.reference(), wrapping).await? {
                 let observed = Observation::Accepted(value);
                 if !references.contains(&observed) {
                     references.push(observed);
@@ -222,9 +227,13 @@ pub(super) async fn load(
                             ),
                         ),
                     };
-                    let accepted =
-                        metadata::accepted::load_envelope(connection, binding_key, envelope)
-                            .await?;
+                    let accepted = metadata::accepted::load_envelope(
+                        connection,
+                        binding_key,
+                        envelope,
+                        wrapping,
+                    )
+                    .await?;
                     let RecordState::Live(RecordValue::Service(value)) = accepted.state() else {
                         anyhow::bail!("binding has no service value");
                     };

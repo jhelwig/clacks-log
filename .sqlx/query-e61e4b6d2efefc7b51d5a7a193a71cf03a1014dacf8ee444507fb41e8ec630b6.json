@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT nonce, ciphertext FROM directory_settings_payload\nWHERE payload_id = ? AND account = ?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "nonce",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "directory_settings_payload",
+            "name": "nonce"
+          }
+        }
+      },
+      {
+        "name": "ciphertext",
+        "ordinal": 1,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "directory_settings_payload",
+            "name": "ciphertext"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "e61e4b6d2efefc7b51d5a7a193a71cf03a1014dacf8ee444507fb41e8ec630b6"
+}

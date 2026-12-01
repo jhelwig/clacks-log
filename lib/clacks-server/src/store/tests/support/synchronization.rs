@@ -78,7 +78,7 @@ impl NativeAccount {
             .max_connections(4)
             .connect(&std::env::var("CLACKS_TEST_RUNTIME_DATABASE_URL")?)
             .await?;
-        let store = AccountStore::new(pool.clone());
+        let mut store = AccountStore::new(pool);
         let login = store
             .provision_login(
                 VerifiedIdentity {
@@ -101,6 +101,7 @@ impl NativeAccount {
             files: [("test".into(), file)].into(),
         })?);
 
+        store.wrapping = Some(keys.clone());
         let oauth = OAuthStore::new(store.clone(), keys);
         let issuer = config::issuer(oauth.clone(), &"https://clacks.example".parse()?);
         let dpop = DPoP::builder()
@@ -151,9 +152,13 @@ impl NativeAccount {
         let mut transaction = self.store.pool.begin().await?;
         let account = metadata::account::load(&mut transaction, client.account).await?;
 
-        let latest =
-            crate::store::synchronization::context::observation(&mut transaction, &account, key)
-                .await?;
+        let latest = crate::store::synchronization::context::observation(
+            &mut transaction,
+            &account,
+            key,
+            self.store.wrapping.as_deref(),
+        )
+        .await?;
         let original = match &latest {
             Observation::Accepted(value) => OriginalBasis::Accepted(value.clone()),
             Observation::Absent { checkpoint, .. } => OriginalBasis::NeverCreated {
@@ -181,6 +186,7 @@ impl NativeAccount {
                 &mut transaction,
                 &account,
                 reference,
+                self.store.wrapping.as_deref(),
             )
             .await?;
             dependencies.push(VersionCondition::from_observation(&observed)?);

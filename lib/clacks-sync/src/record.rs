@@ -21,6 +21,8 @@ use std::fmt;
 /// Stable kind-qualified identity; deletion does not release it for reuse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum RecordId {
+    /// Callsign lookup configuration for the owning account.
+    DirectorySettings,
     /// Retained directory winners belonging to one contact.
     Directory(QsoId),
     /// Synchronized service evidence or maintained service state.
@@ -43,6 +45,7 @@ pub enum RecordId {
 impl fmt::Display for RecordId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::DirectorySettings => f.write_str("directory_settings"),
             Self::Directory(id) => fmt::Display::fmt(id, f),
             Self::Service(id) => fmt::Display::fmt(id, f),
             Self::Qso(id) => fmt::Display::fmt(id, f),
@@ -67,6 +70,8 @@ pub struct RecordKey {
 /// Native synchronized payload without a duplicate synchronization schema.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordValue {
+    /// Provider selection and saved callsign lookup logins.
+    DirectorySettings(Box<clacks_model::directory::values::DirectorySettings>),
     /// Contact-associated directory facts, independent of recorded QSO edits.
     Directory(Box<clacks_model::directory::record::DirectoryRecord>),
     /// Service domain payload and its accepted support.
@@ -89,6 +94,7 @@ impl RecordValue {
     /// Identify the native entity without using display names or serialized text.
     pub fn id(&self) -> RecordId {
         match self {
+            Self::DirectorySettings(_) => RecordId::DirectorySettings,
             Self::Directory(value) => RecordId::Directory(value.qso()),
             Self::Service(v) => RecordId::Service(v.payload.id()),
             Self::Qso(v) => RecordId::Qso(v.id()),
@@ -126,6 +132,10 @@ impl RecordState {
     }
     /// Enforce native save invariants and embedded identity before accepting a state.
     pub fn validate(&self, key: RecordKey) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            key.id != RecordId::DirectorySettings || !matches!(self, Self::Deleted),
+            "directory settings are cleared with an empty settings value"
+        );
         if let Self::Live(v) = self {
             if v.id() != key.id {
                 return Err(MetadataError::Scope {
@@ -134,6 +144,7 @@ impl RecordState {
                 .into());
             }
             match v {
+                RecordValue::DirectorySettings(settings) => settings.validate()?,
                 RecordValue::Service(v) => v.validate(key.account)?,
 
                 RecordValue::Directory(_)

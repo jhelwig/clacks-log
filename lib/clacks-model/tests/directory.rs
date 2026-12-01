@@ -3,13 +3,44 @@ use clacks_model::{
     directory::{
         record::DirectoryRecord,
         values::{
-            DirectoryFacts, DirectoryProvider, DirectorySnapshot, DirectorySnapshotFields,
-            LookupKey,
+            DirectoryFacts, DirectoryLogin, DirectoryLoginError, DirectoryProvider,
+            DirectorySettings, DirectorySnapshot, DirectorySnapshotFields, LookupKey,
         },
     },
     ids::QsoId,
     scalar::{RecordedCallsign, UtcTimestamp},
 };
+
+#[test]
+fn directory_settings_validate_saved_logins_when_lookup_is_disabled() -> anyhow::Result<()> {
+    let mut settings = DirectorySettings {
+        selected: Some(DirectoryProvider::Qrz),
+        qrz: Some(DirectoryLogin {
+            username: "qrz-fixture-user".into(),
+            password: "qrz-fixture-secret".into(),
+        }),
+        hamqth: Some(DirectoryLogin {
+            username: "hamqth-fixture-user".into(),
+            password: "hamqth-fixture-secret".into(),
+        }),
+    };
+    settings.validate()?;
+    settings.selected = None;
+    settings.validate()?;
+    let diagnostic = format!("{settings:?}");
+    assert!(!diagnostic.contains("fixture-user"));
+    assert!(!diagnostic.contains("fixture-secret"));
+
+    settings.qrz = Some(DirectoryLogin {
+        username: "qrz-fixture-user".into(),
+        password: String::new(),
+    });
+    assert_eq!(
+        settings.validate(),
+        Err(DirectoryLoginError::MissingPassword(DirectoryProvider::Qrz))
+    );
+    Ok(())
+}
 
 #[test]
 fn directory_key_and_restoration() -> anyhow::Result<()> {

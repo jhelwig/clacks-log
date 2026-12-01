@@ -85,7 +85,8 @@ impl ServerState {
                 .as_ref()
                 .context("runtime wrapping_keys configuration is required")?,
         )?);
-        let store = AccountStore::new(pool);
+        let mut store = AccountStore::new(pool);
+        store.wrapping = Some(keys.clone());
         let issuer = Arc::new(crate::oauth::config::issuer(
             crate::oauth::store::OAuthStore::new(store.clone(), keys.clone()),
             &config.public_url,

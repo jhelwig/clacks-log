@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT encrypted_envelope\nFROM clacks.directory_settings_payload\nWHERE payload_id = $1 AND account = $2\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "encrypted_envelope",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "clacks.directory_settings_payload",
+            "name": "encrypted_envelope"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6bdd6258d1bef3ed20eb0f1f5be261867433069b5e4cb846bd2af93e652cde33"
+}

@@ -62,7 +62,6 @@ pub(crate) struct UiResources {
     /// Local commits invalidate history even without synchronization.
     pub contact_changes: watch::Receiver<()>,
     /// Separate protected-directory installation diagnostics.
-    pub directory_status: watch::Receiver<crate::directory::provisioning::ProvisioningStatus>,
     /// Nonsecret enrollment context and progress from the owning session.
     pub enrollment_view: watch::Receiver<crate::enrollment::EnrollmentStatus>,
     /// Receiver preference and failure updates.
@@ -110,7 +109,6 @@ pub(crate) struct DesktopApp {
     /// Local commit notifications, independent of settings changes.
     contact_changes: watch::Receiver<()>,
     /// Current directory-only diagnosis; logging remains independently available.
-    directory_status: watch::Receiver<crate::directory::provisioning::ProvisioningStatus>,
     /// Native menu resources, never constructed by headless component tests.
     #[cfg(any(target_os = "macos", windows))]
     native_menus: Option<crate::menus::native::MenuAdapter>,
@@ -186,7 +184,6 @@ impl DesktopApp {
             ws_suite_view,
             lookup_view,
             contact_changes,
-            directory_status,
             enrollment_view,
             status,
             activation,
@@ -208,7 +205,6 @@ impl DesktopApp {
             ws_suite_view,
             lookup_view,
             contact_changes,
-            directory_status,
             #[cfg(any(target_os = "macos", windows))]
             native_menus: None,
             #[cfg(any(target_os = "macos", windows))]

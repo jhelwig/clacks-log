@@ -179,10 +179,6 @@ pub(super) fn initialize(config: &TelemetryConfig, diagnostics: &mut Vec<String>
             crate::directory::providers::LOOKUP_REQUESTS_METRIC,
             "Directory lookup HTTP dispatches, excluding login",
         ),
-        (
-            crate::directory::provisioning::CONFIGURATION_INSTALLS_METRIC,
-            "Committed local directory configuration transitions",
-        ),
     ] {
         metrics::describe_counter!(name, metrics::Unit::Count, description);
     }

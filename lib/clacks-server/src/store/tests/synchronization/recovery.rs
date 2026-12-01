@@ -165,7 +165,7 @@ async fn retires_after_resolution(late_evidence: bool) -> anyhow::Result<()> {
     crate::store::retention::collect(&native.store, key.account, 1, &stop).await?;
     let mut tx = native.store.pool.begin().await?;
     assert!(
-        synchronization::context::exact(&mut tx, &VersionReference::from(&lost.accepted))
+        synchronization::context::exact(&mut tx, &VersionReference::from(&lost.accepted), None)
             .await?
             .is_some(),
         "collection must preserve the unresolved recovery alternative"
@@ -235,7 +235,7 @@ async fn retires_after_resolution(late_evidence: bool) -> anyhow::Result<()> {
     crate::store::retention::collect(&native.store, key.account, 1, &stop).await?;
     let mut tx = native.store.pool.begin().await?;
     assert!(
-        synchronization::context::exact(&mut tx, &VersionReference::from(&lost.accepted))
+        synchronization::context::exact(&mut tx, &VersionReference::from(&lost.accepted), None)
             .await?
             .is_none(),
         "covered recovery evidence without an exact dependency is reclaimable"
@@ -301,7 +301,7 @@ async fn accepted_tail_witness_forks_without_certifying_its_prefix() -> anyhow::
     assert_ne!(restored.head.timeline, before.head.timeline);
     assert!(!restored.installed.covers(lost.accepted.stamp.accepted_at()));
     assert!(
-        matches!(synchronization::context::observation(&mut tx, &restored, key).await?, Observation::Accepted(value) if value == lost.accepted)
+        matches!(synchronization::context::observation(&mut tx, &restored, key, None).await?, Observation::Accepted(value) if value == lost.accepted)
     );
     tx.commit().await?;
     for _ in 0..4 {
@@ -518,10 +518,10 @@ async fn exact_historical_support_does_not_replace_deleted_current_heads() -> an
 
     let current = account::load(&mut read, native.first.account).await?;
     assert!(
-        matches!(synchronization::context::observation(&mut read, &current, deleted_association.key()).await?, Observation::Accepted(value) if value == deleted_association)
+        matches!(synchronization::context::observation(&mut read, &current, deleted_association.key(), None).await?, Observation::Accepted(value) if value == deleted_association)
     );
     assert!(
-        matches!(synchronization::context::observation(&mut read, &current, qso_key).await?, Observation::Accepted(value) if matches!(value.state(), RecordState::Deleted))
+        matches!(synchronization::context::observation(&mut read, &current, qso_key, None).await?, Observation::Accepted(value) if matches!(value.state(), RecordState::Deleted))
     );
     read.commit().await?;
 
@@ -560,20 +560,29 @@ async fn exact_historical_support_does_not_replace_deleted_current_heads() -> an
 
     let mut read = native.store.pool.acquire().await?;
     assert!(
-        crate::store::synchronization::context::exact(&mut read, &VersionReference::from(&control))
-            .await?
-            .is_none(),
+        crate::store::synchronization::context::exact(
+            &mut read,
+            &VersionReference::from(&control),
+            None
+        )
+        .await?
+        .is_none(),
         "obsolete coordination snapshots are not distinct immutable evidence"
-    );
-    assert!(
-        crate::store::synchronization::context::exact(&mut read, &VersionReference::from(&old_qso))
-            .await?
-            .is_none()
     );
     assert!(
         crate::store::synchronization::context::exact(
             &mut read,
-            &VersionReference::from(&old_association)
+            &VersionReference::from(&old_qso),
+            None
+        )
+        .await?
+        .is_none()
+    );
+    assert!(
+        crate::store::synchronization::context::exact(
+            &mut read,
+            &VersionReference::from(&old_association),
+            None
         )
         .await?
         .is_some()

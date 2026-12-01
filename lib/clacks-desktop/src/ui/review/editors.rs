@@ -103,6 +103,11 @@ pub(super) fn show(
             crate::ui::logbooks::editor::policy(ui, label, value, presentation.edited);
             before != *value
         }
+        FieldInput::DirectoryDisplay { caption } => {
+            ui.label(label);
+            ui.label(caption.as_str());
+            false
+        }
         FieldInput::Membership { .. } => false,
     }
 }

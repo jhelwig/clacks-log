@@ -1,5 +1,6 @@
 //! PostgreSQL transactions applying native acceptance and accepted-state recovery.
 
+use crate::secrets::keys::WrappingKeys;
 /// Metric name for publication account lock acquisition wait.
 pub(crate) const SYNC_ACCEPT_LOCK_WAIT_SECONDS_METRIC: &str =
     "clacks_sync_accept_lock_wait_seconds";
@@ -62,8 +63,14 @@ pub(crate) async fn accept_pending(
         .record(waiting.elapsed().as_secs_f64());
 
     crate::oauth::resource::check_current(&mut transaction, client).await?;
-    let loaded =
-        context::load(&mut transaction, key, change.state(), change.dependencies()).await?;
+    let loaded = context::load(
+        &mut transaction,
+        key,
+        change.state(),
+        change.dependencies(),
+        store.wrapping.as_deref(),
+    )
+    .await?;
     let mut decision = clacks_sync::acceptance::plan_acceptance(
         change,
         &loaded.input(),
@@ -75,7 +82,7 @@ pub(crate) async fn accept_pending(
         decision = AcceptanceDecision::Rejected(reason);
     }
     if let AcceptanceDecision::Commit(commit) = &decision {
-        install(&mut transaction, commit).await?;
+        install(&mut transaction, commit, store.wrapping.as_deref()).await?;
     }
     transaction.commit().await?;
     match &decision {
@@ -179,7 +186,7 @@ pub(crate) async fn initialize(
         let AcceptanceDecision::Commit(commit) = decision else {
             anyhow::bail!("new account definition was not accepted");
         };
-        install(connection, &commit).await?;
+        install(connection, &commit, None).await?;
         state = commit.next_account;
     }
     Ok(())
@@ -195,12 +202,17 @@ pub(crate) fn checkpoint(account: &AccountMetadata) -> InstalledCheckpoint {
 }
 
 /// Persist one native acceptance plan in the transaction that checked its conditions.
-async fn install(connection: &mut PgConnection, commit: &AcceptanceCommit) -> anyhow::Result<()> {
+pub(super) async fn install(
+    connection: &mut PgConnection,
+    commit: &AcceptanceCommit,
+    wrapping: Option<&WrappingKeys>,
+) -> anyhow::Result<()> {
     install_accepted(
         connection,
         &commit.accepted,
         &commit.journal,
         &commit.next_account,
+        wrapping,
     )
     .await
 }
@@ -211,8 +223,9 @@ async fn install_accepted(
     accepted: &clacks_sync::record::AcceptedRecord,
     journal: &clacks_sync::acceptance::JournalChange,
     next_account: &AccountMetadata,
+    wrapping: Option<&WrappingKeys>,
 ) -> anyhow::Result<()> {
-    let envelope = metadata::accepted::insert_envelope(connection, accepted).await?;
+    let envelope = metadata::accepted::insert_envelope(connection, accepted, wrapping).await?;
     let key = accepted.key();
     let owner = key.account.to_string();
     let kind = payload::kind(key.id);
@@ -258,7 +271,7 @@ async fn install_accepted(
     .execute(&mut *connection)
     .await?;
     account::save(connection, next_account).await?;
-    recovery::retire_covered(connection, accepted).await
+    recovery::retire_covered(connection, accepted, wrapping).await
 }
 
 /// Save this client's completed issued coverage without advancing another client's retention pin.

@@ -169,17 +169,24 @@ async fn apply_batch(
 /// Begin a connection-owned receipt without changing completed coverage.
 #[tracing::instrument(skip_all, name="client_store.receipt.begin", level="debug", fields(account_id=%store.account))]
 pub async fn begin(store: &ClientStore, start: &DiscoveryStart) -> anyhow::Result<ReceiptState> {
-    anyhow::ensure!(
-        start.source.account == store.account,
-        "receipt crosses account"
-    );
-    let receipt = ReceiptState::begin(start)?;
-    let mut transaction = store.write().await?;
-    if let Some(checkpoint) = lineage::current_checkpoint(&mut transaction, store.account).await? {
-        crate::retention::seal_pending(&mut transaction, &checkpoint).await?;
-    }
-    transaction.commit().await?;
-    Ok(receipt)
+    store
+        .key_access
+        .scope(async {
+            anyhow::ensure!(
+                start.source.account == store.account,
+                "receipt crosses account"
+            );
+            let receipt = ReceiptState::begin(start)?;
+            let mut transaction = store.write().await?;
+            if let Some(checkpoint) =
+                lineage::current_checkpoint(&mut transaction, store.account).await?
+            {
+                crate::retention::seal_pending(&mut transaction, &checkpoint).await?;
+            }
+            transaction.commit().await?;
+            Ok(receipt)
+        })
+        .await
 }
 
 /// Committed page changes and the next connection-owned receipt state.
@@ -261,48 +268,53 @@ pub async fn install_page(
     receipt: &mut ReceiptState,
     page: &DiscoveryPage,
 ) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        receipt.source.account == store.account,
-        "receipt crosses account"
-    );
-    let next = register_page(receipt, page)?;
-    let mut transaction = store.write().await?;
-    for baseline in &page.baselines {
-        lineage::insert_baseline(&mut transaction, baseline).await?;
-    }
-    for descriptor in &page.units {
-        units::remember(&mut transaction, store.account, descriptor).await?;
-    }
-    if let Some(baseline) = next
-        .baselines
-        .iter()
-        .find(|baseline| baseline.id == next.source.baseline)
-    {
-        let mut ancestry = baseline.lineage.clone();
-        for boundary in &next.boundaries {
-            ancestry.add_boundary(boundary.clone())?;
-        }
-        crate::retention::merge_lineage(&mut transaction, &ancestry).await?;
-    }
-    let installed = install(
-        &mut transaction,
-        store,
-        &next,
-        &page.accepted,
-        &page.support,
-    )
-    .await?;
-    transaction.commit().await?;
-    *receipt = installed.receipt;
-    if installed.installed_count > 0 {
-        metrics::counter!("clacks_client_sync_records_installed_total")
-            .increment(installed.installed_count);
-    }
-    if installed.staged_count > 0 {
-        metrics::counter!("clacks_client_sync_records_staged_total")
-            .increment(installed.staged_count);
-    }
-    Ok(())
+    store
+        .key_access
+        .scope(async {
+            anyhow::ensure!(
+                receipt.source.account == store.account,
+                "receipt crosses account"
+            );
+            let next = register_page(receipt, page)?;
+            let mut transaction = store.write().await?;
+            for baseline in &page.baselines {
+                lineage::insert_baseline(&mut transaction, baseline).await?;
+            }
+            for descriptor in &page.units {
+                units::remember(&mut transaction, store.account, descriptor).await?;
+            }
+            if let Some(baseline) = next
+                .baselines
+                .iter()
+                .find(|baseline| baseline.id == next.source.baseline)
+            {
+                let mut ancestry = baseline.lineage.clone();
+                for boundary in &next.boundaries {
+                    ancestry.add_boundary(boundary.clone())?;
+                }
+                crate::retention::merge_lineage(&mut transaction, &ancestry).await?;
+            }
+            let installed = install(
+                &mut transaction,
+                store,
+                &next,
+                &page.accepted,
+                &page.support,
+            )
+            .await?;
+            transaction.commit().await?;
+            *receipt = installed.receipt;
+            if installed.installed_count > 0 {
+                metrics::counter!("clacks_client_sync_records_installed_total")
+                    .increment(installed.installed_count);
+            }
+            if installed.staged_count > 0 {
+                metrics::counter!("clacks_client_sync_records_staged_total")
+                    .increment(installed.staged_count);
+            }
+            Ok(())
+        })
+        .await
 }
 
 /// Verify source exhaustion and actual stored evidence, then commit complete coverage.
@@ -312,93 +324,98 @@ pub async fn complete(
     receipt: &ReceiptState,
     end: &DiscoveryEnd,
 ) -> anyhow::Result<InstalledCheckpoint> {
-    anyhow::ensure!(
-        receipt.source.account == store.account,
-        "receipt crosses account"
-    );
-    let mut transaction = store.write().await?;
-    let applied = install(&mut transaction, store, receipt, &[], &[]).await?;
-    let receipt = &applied.receipt;
-    let interpretation = synchronization::evidence(&mut transaction, store.account).await?;
-    let previous = lineage::current_checkpoint(&mut transaction, store.account).await?;
-    let mut installed = Vec::new();
-    for requirement in &receipt.records {
-        if let Some(row) = client::load(&mut transaction, requirement.key).await? {
-            if let Observation::Accepted(value) = row.latest() {
-                installed.push(value.clone());
-            }
-            installed.extend(row.retained().iter().cloned());
-        }
-        let reference = VersionReference {
-            key: requirement.key,
-            stamp: requirement.stamp.clone(),
-            deleted: requirement.deleted,
-        };
-        if let Some(value) = client::observation::exact(&mut transaction, &reference).await? {
-            installed.push(value);
-        }
-    }
-    let next = finish_receipt(
-        receipt,
-        end,
-        &installed,
-        previous.as_ref(),
-        &interpretation.view(),
-    )?;
-    lineage::set_checkpoint(&mut transaction, &next).await?;
-    if matches!(receipt.mode, WindowMode::Full) {
-        for row in sqlx::query_file!("sql/retention/pending.sql")
-            .fetch_all(&mut *transaction)
-            .await?
-        {
-            let key = clacks_sync::record::RecordKey {
-                account: row.account.parse()?,
-                id: crate::payload::record_id(&row.kind, &row.record_id)?,
-            };
-            if receipt.records.iter().any(|value| value.key == key) {
-                continue;
-            }
-            if let Some(record) = client::load(&mut transaction, key).await? {
-                let mut fields = record.into_fields();
-                if matches!(fields.latest, Observation::Unavailable { .. }) {
-                    fields.latest = Observation::Absent {
-                        key,
-                        checkpoint: next.clone(),
-                    };
-                    if let Some(pending) = &mut fields.pending
-                        && matches!(
-                            pending.original,
-                            clacks_sync::client::OriginalBasis::NeverCreated {
-                                checkpoint: None,
-                                ..
-                            }
-                        )
-                    {
-                        pending.original = clacks_sync::client::OriginalBasis::NeverCreated {
-                            key,
-                            checkpoint: Some(next.clone()),
-                        };
+    store
+        .key_access
+        .scope(async {
+            anyhow::ensure!(
+                receipt.source.account == store.account,
+                "receipt crosses account"
+            );
+            let mut transaction = store.write().await?;
+            let applied = install(&mut transaction, store, receipt, &[], &[]).await?;
+            let receipt = &applied.receipt;
+            let interpretation = synchronization::evidence(&mut transaction, store.account).await?;
+            let previous = lineage::current_checkpoint(&mut transaction, store.account).await?;
+            let mut installed = Vec::new();
+            for requirement in &receipt.records {
+                if let Some(row) = client::load(&mut transaction, requirement.key).await? {
+                    if let Observation::Accepted(value) = row.latest() {
+                        installed.push(value.clone());
                     }
-                    client::store(&mut transaction, &fields.try_into()?).await?;
+                    installed.extend(row.retained().iter().cloned());
+                }
+                let reference = VersionReference {
+                    key: requirement.key,
+                    stamp: requirement.stamp.clone(),
+                    deleted: requirement.deleted,
+                };
+                if let Some(value) = client::observation::exact(&mut transaction, &reference).await? {
+                    installed.push(value);
                 }
             }
-        }
-    }
-    crate::enrollment::holds::completed_in(
-        &mut transaction,
-        &next,
-        matches!(receipt.mode, WindowMode::Full),
-    )
-    .await?;
-    transaction.commit().await?;
-    if applied.installed_count > 0 {
-        metrics::counter!("clacks_client_sync_records_installed_total")
-            .increment(applied.installed_count);
-    }
-    if applied.staged_count > 0 {
-        metrics::counter!("clacks_client_sync_records_staged_total")
-            .increment(applied.staged_count);
-    }
-    tracing::info!(event="sync.receipt.completed", account_id=%store.account, pages=receipt.next_page);
-    Ok(next)
+            let next = finish_receipt(
+                receipt,
+                end,
+                &installed,
+                previous.as_ref(),
+                &interpretation.view(),
+            )?;
+            lineage::set_checkpoint(&mut transaction, &next).await?;
+            if matches!(receipt.mode, WindowMode::Full) {
+                for row in sqlx::query_file!("sql/retention/pending.sql")
+                    .fetch_all(&mut *transaction)
+                    .await?
+                {
+                    let key = clacks_sync::record::RecordKey {
+                        account: row.account.parse()?,
+                        id: crate::payload::record_id(&row.kind, &row.record_id)?,
+                    };
+                    if receipt.records.iter().any(|value| value.key == key) {
+                        continue;
+                    }
+                    if let Some(record) = client::load(&mut transaction, key).await? {
+                        let mut fields = record.into_fields();
+                        if matches!(fields.latest, Observation::Unavailable { .. }) {
+                            fields.latest = Observation::Absent {
+                                key,
+                                checkpoint: next.clone(),
+                            };
+                            if let Some(pending) = &mut fields.pending
+                                && matches!(
+                                    pending.original,
+                                    clacks_sync::client::OriginalBasis::NeverCreated {
+                                        checkpoint: None,
+                                        ..
+                                    }
+                                )
+                            {
+                                pending.original = clacks_sync::client::OriginalBasis::NeverCreated {
+                                    key,
+                                    checkpoint: Some(next.clone()),
+                                };
+                            }
+                            client::store(&mut transaction, &fields.try_into()?).await?;
+                        }
+                    }
+                }
+            }
+            crate::enrollment::holds::completed_in(
+                &mut transaction,
+                &next,
+                matches!(receipt.mode, WindowMode::Full),
+            )
+            .await?;
+            transaction.commit().await?;
+            if applied.installed_count > 0 {
+                metrics::counter!("clacks_client_sync_records_installed_total")
+                    .increment(applied.installed_count);
+            }
+            if applied.staged_count > 0 {
+                metrics::counter!("clacks_client_sync_records_staged_total")
+                    .increment(applied.staged_count);
+            }
+            tracing::info!(event="sync.receipt.completed", account_id=%store.account, pages=receipt.next_page);
+            Ok(next)
+        })
+        .await
 }

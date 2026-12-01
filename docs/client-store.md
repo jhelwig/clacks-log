@@ -672,6 +672,13 @@ store startup lock or automatic migration-retry mechanism. The desktop's
 serves single-instance activation, not database migration correctness; direct
 store consumers retain ordinary SQLite concurrency behavior.
 
+The first protected payload write holds an advisory lock in an empty
+`<database>.payload-key.lock` file while it loads or creates the workspace
+key. Independent opens use the same lock. If a caller cancels while a
+native credential operation is still running, the operation retains the
+lock until it returns. The file contains no workspace state and is
+recreated on demand.
+
 New-store creation initializes the schema and account on an exclusively created
 file. SQLx migration history is the sole schema-version record; do not maintain
 an application marker, separate schema-version table or `user_version` copy.

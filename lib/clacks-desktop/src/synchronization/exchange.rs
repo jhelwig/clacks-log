@@ -113,7 +113,6 @@ pub(super) async fn run(
     let mut exchange = 1_u64;
     loop {
         let exchange_guard = begin_exchange(connection, status).await?;
-        send(socket, stop, ClientMessage::DirectoryConfiguration).await?;
         // Mark local notifications consumed before discovery; writes during it remain visible afterward.
         changes.borrow_and_update();
         dirty = false;
@@ -178,6 +177,12 @@ pub(super) async fn run(
         let issued = result?;
         drop(span);
 
+        // Keep the one-time migration transaction out of the exchange's stack frame.
+        Box::pin(crate::directory::settings::finish_upgrade(
+            store,
+            &connection.directory_upgrade,
+        ))
+        .await?;
         let received = synchronization::state(store).await?;
         let ancestry = received
             .lineage

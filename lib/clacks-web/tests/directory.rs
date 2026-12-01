@@ -1,6 +1,7 @@
 //! Directory setup through real browser authorization and production server actions.
 
 use crate::support;
+use clacks_web::actions::directory::DirectorySaveOutcome;
 use leptos::server_fn::ServerFn;
 
 #[tokio::test]
@@ -59,7 +60,7 @@ async fn directory_web_setup_never_returns_saved_password() -> anyhow::Result<()
         ))
         .header("Origin", &base)
         .form(&[
-            ("expected_revision", "0"),
+            ("expected_version", "null"),
             ("selected", "qrz"),
             ("operation", "save"),
             ("provider", "qrz"),
@@ -71,7 +72,11 @@ async fn directory_web_setup_never_returns_saved_password() -> anyhow::Result<()
     assert!(saved.status().is_success());
     let response = saved.text().await?;
     assert!(!response.contains(&secret));
-    assert!(response.contains("Committed"));
+    let DirectorySaveOutcome::Committed { setup: first, .. } = serde_json::from_str(&response)?
+    else {
+        anyhow::bail!("initial directory credential save did not commit");
+    };
+    let mut version = first.version;
     let loaded = client
         .post(format!(
             "{base}{}",
@@ -101,11 +106,11 @@ async fn directory_web_setup_never_returns_saved_password() -> anyhow::Result<()
     assert!(!page.contains(&secret));
 
     // Each form submits only its own intent, preserving the other provider and selection.
-    for (revision, selected, operation, provider, username, password) in [
-        ("1", "qrz", "keep", "", "", ""),
-        ("2", "", "save", "hamqth", "ham-user", "ham-password"),
-        ("3", "", "save", "qrz", "renamed-user", ""),
-        ("4", "", "save", "qrz", "renamed-user", "new-password"),
+    for (selected, operation, provider, username, password) in [
+        ("qrz", "keep", "", "", ""),
+        ("", "save", "hamqth", "ham-user", "ham-password"),
+        ("", "save", "qrz", "renamed-user", ""),
+        ("", "save", "qrz", "renamed-user", "new-password"),
     ] {
         let response = client
             .post(format!(
@@ -114,7 +119,7 @@ async fn directory_web_setup_never_returns_saved_password() -> anyhow::Result<()
             ))
             .header("Origin", &base)
             .form(&[
-                ("expected_revision", revision),
+                ("expected_version", version.as_str()),
                 ("selected", selected),
                 ("operation", operation),
                 ("provider", provider),
@@ -131,13 +136,16 @@ async fn directory_web_setup_never_returns_saved_password() -> anyhow::Result<()
         assert!(!response.contains("new-password"));
         let outcome: clacks_web::actions::directory::DirectorySaveOutcome =
             serde_json::from_str(&response)?;
-        let clacks_web::actions::directory::DirectorySaveOutcome::Committed(configuration) =
-            outcome
+        let clacks_web::actions::directory::DirectorySaveOutcome::Committed {
+            setup: configuration,
+            ..
+        } = outcome
         else {
             unreachable!()
         };
+        version = configuration.version;
         assert_eq!(
-            configuration.selected,
+            configuration.configuration.selected,
             Some(clacks_model::directory::values::DirectoryProvider::Qrz)
         );
     }
@@ -148,7 +156,7 @@ async fn directory_web_setup_never_returns_saved_password() -> anyhow::Result<()
         ))
         .header("Origin", &base)
         .form(&[
-            ("expected_revision", "5"),
+            ("expected_version", version.as_str()),
             ("selected", ""),
             ("operation", "remove"),
             ("provider", "qrz"),
@@ -194,7 +202,7 @@ async fn directory_web_setup_never_returns_saved_password() -> anyhow::Result<()
             ))
             .header("Origin", &base)
             .form(&[
-                ("expected_revision", "6"),
+                ("expected_version", setup.version.as_str()),
                 ("selected", ""),
                 ("operation", "save"),
                 ("provider", "qrz"),
@@ -228,7 +236,7 @@ async fn directory_web_setup_never_returns_saved_password() -> anyhow::Result<()
         ))
         .header("Origin", "https://unrelated.example")
         .form(&[
-            ("expected_revision", "1"),
+            ("expected_version", "null"),
             ("selected", ""),
             ("operation", "keep"),
             ("provider", "qrz"),

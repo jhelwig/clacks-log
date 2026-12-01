@@ -7,13 +7,13 @@ pub(crate) mod hamqth;
 mod mapping;
 pub(crate) mod qrz;
 
+use clacks_model::directory::values::DirectoryLogin;
 use clacks_model::directory::values::{DirectoryFacts, DirectoryProvider, LookupKey};
-use clacks_sync::protocol::directory::DirectoryMaterial;
 use futures_util::future::{BoxFuture, Shared};
 use std::{sync::Arc, time::Duration};
 use zeroize::Zeroizing;
 
-/// An in-flight login shared by concurrent lookups using this material.
+/// An in-flight login shared by concurrent lookups using this credentials.
 type Login = Shared<BoxFuture<'static, Result<Zeroizing<String>, ProviderError>>>;
 
 /// Only authentication is shared; an outstanding station response never locks another lookup.
@@ -63,7 +63,7 @@ pub(crate) enum SafeProviderFailure {
 /// Safe workflow error with internal sources retained only for deliberate classification.
 #[derive(Clone, thiserror::Error)]
 pub(crate) enum ProviderError {
-    /// Credentials were rejected; runtime associates this with the captured material.
+    /// Credentials were rejected; runtime associates this with the captured credentials.
     #[error("Directory credentials were rejected")]
     Authentication,
     /// Provider asks the caller to stop until the indicated delay.
@@ -179,6 +179,23 @@ pub(crate) enum ProviderSession {
     HamQth(hamqth::HamQthSession),
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    /// Endpoints for the current HTTP fixture, keyed by the selected provider.
+    pub(crate) static FIXTURE_ENDPOINT: std::collections::BTreeMap<DirectoryProvider, url::Url>;
+}
+
+/// Resolve the fixed adapter endpoint, or the scoped HTTP fixture in tests.
+fn endpoint(_provider: DirectoryProvider, url: &str) -> anyhow::Result<url::Url> {
+    #[cfg(test)]
+    if let Ok(Some(endpoint)) =
+        FIXTURE_ENDPOINT.try_with(|entries| entries.get(&_provider).cloned())
+    {
+        return Ok(endpoint);
+    }
+    Ok(url.parse()?)
+}
+
 impl ProviderSession {
     /// Explicit authentication retry starts fresh transient authentication for new requests.
     pub(crate) fn reset_authentication(&mut self) {
@@ -187,22 +204,22 @@ impl ProviderSession {
             Self::HamQth(session) => session.reset_authentication(),
         }
     }
-    /// Bind protected material to the selected fixed production endpoint.
+    /// Bind protected credentials to the selected fixed production endpoint.
     pub(crate) fn new(
         provider: DirectoryProvider,
-        material: DirectoryMaterial,
+        credentials: DirectoryLogin,
     ) -> anyhow::Result<Self> {
         let client = client()?;
         Ok(match provider {
             DirectoryProvider::Qrz => Self::Qrz(qrz::QrzSession::new(
                 client,
-                "https://xmldata.qrz.com/xml/current/".parse()?,
-                material,
+                endpoint(provider, "https://xmldata.qrz.com/xml/current/")?,
+                credentials,
             )),
             DirectoryProvider::HamQth => Self::HamQth(hamqth::HamQthSession::new(
                 client,
-                "https://www.hamqth.com/api/v2/".parse()?,
-                material,
+                endpoint(provider, "https://www.hamqth.com/api/v2/")?,
+                credentials,
             )),
         })
     }

@@ -99,112 +99,131 @@ pub(crate) async fn store_update(
 /// from shared observations in this transaction, never from structural identity rows.
 #[tracing::instrument(skip_all,name="client_store.prepare",level="debug",fields(account_id=%store.account,record_id=%key.id))]
 pub async fn prepare(store: &ClientStore, key: RecordKey) -> anyhow::Result<PrepareOutcome> {
-    check_account(store, key)?;
-    let mut transaction = store.write().await?;
-    let identity = identity::load(&mut transaction)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("workspace identity is missing"))?;
-    let Some(binding) = identity.binding else {
-        return Ok(PrepareOutcome::NotEnrolled);
-    };
-    if let Some(former_actor) = crate::enrollment::holds::actor_in(&mut transaction, key).await? {
-        let record = current(&mut transaction, key).await?;
-        if let Some(input) = review::load(&mut transaction, key).await?
-            && input.reason == clacks_sync::client::ReviewReason::ExcludedActor(former_actor)
-        {
-            transaction.commit().await?;
-            return Ok(PrepareOutcome::Core(Box::new(Preparation::Review {
-                record,
-                input,
-            })));
-        }
-        return Ok(PrepareOutcome::AuthorizationReview { former_actor });
-    }
-    let context = evidence(&mut transaction, store.account).await?;
-    let row = current(&mut transaction, key).await?;
-    let counter = client::counter(&mut transaction, key, binding.actor).await?;
-    let mut dependencies = vec![];
-    if let Some(pending) = &row.pending()
-        && pending.prepared.is_none()
-    {
-        for key in acceptance::required_references(key, &pending.working) {
-            let dependency = current(&mut transaction, key).await?;
-            match &dependency.latest() {
-                Observation::Accepted(value)
-                    if matches!(value.state(), RecordState::Deleted)
-                        && matches!(row.key().id, clacks_sync::record::RecordId::Directory(_)) =>
+    store
+        .key_access
+        .scope(async {
+            check_account(store, key)?;
+            let mut transaction = store.write().await?;
+            let identity = identity::load(&mut transaction)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("workspace identity is missing"))?;
+            let Some(binding) = identity.binding else {
+                return Ok(PrepareOutcome::NotEnrolled);
+            };
+            if let Some(former_actor) =
+                crate::enrollment::holds::actor_in(&mut transaction, key).await?
+            {
+                let record = current(&mut transaction, key).await?;
+                if let Some(input) = review::load(&mut transaction, key).await?
+                    && input.reason
+                        == clacks_sync::client::ReviewReason::ExcludedActor(former_actor)
                 {
-                    let clacks_sync::record::RecordId::Qso(qso) = key.id else {
-                        anyhow::bail!("Directory parent has the wrong record kind")
-                    };
-                    let mut update = clacks_sync::client::receive_rejection(
-                        &row,
-                        &RejectionReason::DeletedDirectoryParent { qso },
-                    )?;
-                    store_update(&mut transaction, &row, &mut update).await?;
-                    transaction.commit().await?;
-                    return Ok(PrepareOutcome::Core(Box::new(Preparation::Unchanged {
-                        record: update.record,
-                    })));
-                }
-                Observation::Accepted(value) if !matches!(value.state(), RecordState::Deleted) => {
-                    dependencies.push(clacks_sync::client::VersionCondition::from_observation(
-                        dependency.latest(),
-                    )?)
-                }
-                Observation::Unavailable { .. } => {
-                    return Err(MetadataError::Incomplete {
-                        detail: format!("shared reference evidence unavailable for {key:?}"),
-                    }
-                    .into());
-                }
-                _ => {
-                    let mut update = clacks_sync::client::receive_rejection(
-                        &row,
-                        &RejectionReason::MissingReference { key },
-                    )?;
-                    store_update(&mut transaction, &row, &mut update).await?;
-                    let input = update.review.ok_or_else(|| {
-                        anyhow::anyhow!("missing-reference transition did not produce review")
-                    })?;
                     transaction.commit().await?;
                     return Ok(PrepareOutcome::Core(Box::new(Preparation::Review {
-                        record: update.record,
+                        record,
                         input,
                     })));
                 }
+                return Ok(PrepareOutcome::AuthorizationReview { former_actor });
             }
-        }
-    }
-    let result = clacks_sync::client::preparation::prepare_change(
-        &row,
-        binding.actor,
-        &counter,
-        &dependencies,
-        &context.view(),
-    )?;
-    match &result {
-        Preparation::Ready {
-            record, counter, ..
-        } => {
-            client::store(&mut transaction, record).await?;
-            client::store_counter(&mut transaction, key, counter).await?;
-            review::store(&mut transaction, key, None).await?;
-        }
-        Preparation::Review { record, input } => {
-            client::store(&mut transaction, record).await?;
-            review::store(&mut transaction, key, Some(input)).await?;
-        }
-        Preparation::Unchanged { record } => {
-            client::store(&mut transaction, record).await?;
-            review::store(&mut transaction, key, None).await?;
-        }
-        Preparation::Retry { record, .. } => {
-            client::store(&mut transaction, record).await?;
-        }
-    }
-    transaction.commit().await?;
-    Ok(PrepareOutcome::Core(Box::new(result)))
+            let context = evidence(&mut transaction, store.account).await?;
+            let row = current(&mut transaction, key).await?;
+            let counter = client::counter(&mut transaction, key, binding.actor).await?;
+            let mut dependencies = vec![];
+            if let Some(pending) = &row.pending()
+                && pending.prepared.is_none()
+            {
+                for key in acceptance::required_references(key, &pending.working) {
+                    let dependency = current(&mut transaction, key).await?;
+                    match &dependency.latest() {
+                        Observation::Accepted(value)
+                            if matches!(value.state(), RecordState::Deleted)
+                                && matches!(
+                                    row.key().id,
+                                    clacks_sync::record::RecordId::Directory(_)
+                                ) =>
+                        {
+                            let clacks_sync::record::RecordId::Qso(qso) = key.id else {
+                                anyhow::bail!("Directory parent has the wrong record kind")
+                            };
+                            let mut update = clacks_sync::client::receive_rejection(
+                                &row,
+                                &RejectionReason::DeletedDirectoryParent { qso },
+                            )?;
+                            store_update(&mut transaction, &row, &mut update).await?;
+                            transaction.commit().await?;
+                            return Ok(PrepareOutcome::Core(Box::new(Preparation::Unchanged {
+                                record: update.record,
+                            })));
+                        }
+                        Observation::Accepted(value)
+                            if !matches!(value.state(), RecordState::Deleted) =>
+                        {
+                            dependencies.push(
+                                clacks_sync::client::VersionCondition::from_observation(
+                                    dependency.latest(),
+                                )?,
+                            )
+                        }
+                        Observation::Unavailable { .. } => {
+                            return Err(MetadataError::Incomplete {
+                                detail: format!(
+                                    "shared reference evidence unavailable for {key:?}"
+                                ),
+                            }
+                            .into());
+                        }
+                        _ => {
+                            let mut update = clacks_sync::client::receive_rejection(
+                                &row,
+                                &RejectionReason::MissingReference { key },
+                            )?;
+                            store_update(&mut transaction, &row, &mut update).await?;
+                            let input = update.review.ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "missing-reference transition did not produce review"
+                                )
+                            })?;
+                            transaction.commit().await?;
+                            return Ok(PrepareOutcome::Core(Box::new(Preparation::Review {
+                                record: update.record,
+                                input,
+                            })));
+                        }
+                    }
+                }
+            }
+            let result = clacks_sync::client::preparation::prepare_change(
+                &row,
+                binding.actor,
+                &counter,
+                &dependencies,
+                &context.view(),
+            )?;
+            match &result {
+                Preparation::Ready {
+                    record, counter, ..
+                } => {
+                    client::store(&mut transaction, record).await?;
+                    client::store_counter(&mut transaction, key, counter).await?;
+                    review::store(&mut transaction, key, None).await?;
+                }
+                Preparation::Review { record, input } => {
+                    client::store(&mut transaction, record).await?;
+                    review::store(&mut transaction, key, Some(input)).await?;
+                }
+                Preparation::Unchanged { record } => {
+                    client::store(&mut transaction, record).await?;
+                    review::store(&mut transaction, key, None).await?;
+                }
+                Preparation::Retry { record, .. } => {
+                    client::store(&mut transaction, record).await?;
+                }
+            }
+            transaction.commit().await?;
+            Ok(PrepareOutcome::Core(Box::new(result)))
+        })
+        .await
 }
 
 /// Incorporate one genuine accepted response without advancing the completed account receipt.
@@ -213,24 +232,30 @@ pub async fn receive(
     store: &ClientStore,
     incoming: &AcceptedRecord,
 ) -> anyhow::Result<ClientUpdate> {
-    check_account(store, incoming.key())?;
-    let mut transaction = store.write().await?;
-    let context = evidence(&mut transaction, store.account).await?;
-    let row = current(&mut transaction, incoming.key()).await?;
-    let mut update = clacks_sync::client::receive_accepted(&row, incoming, &context.view())?;
-    store_update(&mut transaction, &row, &mut update).await?;
-    if let Some(review) =
-        crate::enrollment::holds::review_in(&mut transaction, &update.record).await?
-    {
-        update.review = Some(review);
-    }
-    metadata::binding::remove(&mut transaction, incoming.key()).await?;
-    metadata::binding::insert(&mut transaction, incoming.key()).await?;
-    if matches!(incoming.key().id, clacks_sync::record::RecordId::Service(_)) {
-        metadata::binding::validate_namespaces(&mut transaction, store.account).await?;
-    }
-    transaction.commit().await?;
-    Ok(update)
+    store
+        .key_access
+        .scope(async {
+            check_account(store, incoming.key())?;
+            let mut transaction = store.write().await?;
+            let context = evidence(&mut transaction, store.account).await?;
+            let row = current(&mut transaction, incoming.key()).await?;
+            let mut update =
+                clacks_sync::client::receive_accepted(&row, incoming, &context.view())?;
+            store_update(&mut transaction, &row, &mut update).await?;
+            if let Some(review) =
+                crate::enrollment::holds::review_in(&mut transaction, &update.record).await?
+            {
+                update.review = Some(review);
+            }
+            metadata::binding::remove(&mut transaction, incoming.key()).await?;
+            metadata::binding::insert(&mut transaction, incoming.key()).await?;
+            if matches!(incoming.key().id, clacks_sync::record::RecordId::Service(_)) {
+                metadata::binding::validate_namespaces(&mut transaction, store.account).await?;
+            }
+            transaction.commit().await?;
+            Ok(update)
+        })
+        .await
 }
 
 /// Save an actual admission rejection with all original and frozen work intact.
@@ -240,13 +265,18 @@ pub async fn reject(
     key: RecordKey,
     reason: &RejectionReason,
 ) -> anyhow::Result<ClientUpdate> {
-    check_account(store, key)?;
-    let mut transaction = store.write().await?;
-    let row = current(&mut transaction, key).await?;
-    let mut update = clacks_sync::client::receive_rejection(&row, reason)?;
-    store_update(&mut transaction, &row, &mut update).await?;
-    transaction.commit().await?;
-    Ok(update)
+    store
+        .key_access
+        .scope(async {
+            check_account(store, key)?;
+            let mut transaction = store.write().await?;
+            let row = current(&mut transaction, key).await?;
+            let mut update = clacks_sync::client::receive_rejection(&row, reason)?;
+            store_update(&mut transaction, &row, &mut update).await?;
+            transaction.commit().await?;
+            Ok(update)
+        })
+        .await
 }
 
 /// Commit an explicit resolution only while both the record and shown review still match.
@@ -257,32 +287,37 @@ pub async fn resolve(
     shown: &ReviewInput,
     chosen: RecordState,
 ) -> anyhow::Result<SaveOutcome> {
-    check_account(store, expected.key())?;
-    let mut transaction = store.write().await?;
-    if !matches_review(&mut transaction, expected, shown).await? {
-        return Ok(SaveOutcome::Stale {
-            current: client::load(&mut transaction, expected.key()).await?,
-        });
-    }
-    if matches!(chosen, RecordState::Deleted)
-        && matches!(
-            expected.key().id,
-            clacks_sync::record::RecordId::Tag(_) | clacks_sync::record::RecordId::Equipment(_)
-        )
-    {
-        let references =
-            crate::read::review::references::read_in(&mut transaction, expected.key(), None, 1)
-                .await?;
-        anyhow::ensure!(
-            references.total == 0,
-            "Deletion is blocked by {} accepted referring records",
-            references.total
-        );
-    }
-    let record = resolve_in(&mut transaction, store.account, expected, shown, chosen).await?;
-    transaction.commit().await?;
-    tracing::info!(event="record.resolved",account_id=%store.account,record_id=%expected.key().id,review_reason=?shown.reason);
-    Ok(SaveOutcome::Saved(record))
+    store
+        .key_access
+        .scope(async {
+            check_account(store, expected.key())?;
+            let mut transaction = store.write().await?;
+            if !matches_review(&mut transaction, expected, shown).await? {
+                return Ok(SaveOutcome::Stale {
+                    current: client::load(&mut transaction, expected.key()).await?,
+                });
+            }
+            if matches!(chosen, RecordState::Deleted)
+                && matches!(
+                    expected.key().id,
+                    clacks_sync::record::RecordId::Tag(_) | clacks_sync::record::RecordId::Equipment(_)
+                )
+            {
+                let references =
+                    crate::read::review::references::read_in(&mut transaction, expected.key(), None, 1)
+                        .await?;
+                anyhow::ensure!(
+                    references.total == 0,
+                    "Deletion is blocked by {} accepted referring records",
+                    references.total
+                );
+            }
+            let record = resolve_in(&mut transaction, store.account, expected, shown, chosen).await?;
+            transaction.commit().await?;
+            tracing::info!(event="record.resolved",account_id=%store.account,record_id=%expected.key().id,review_reason=?shown.reason);
+            Ok(SaveOutcome::Saved(record))
+        })
+        .await
 }
 
 /// Recheck the exact persisted editor roles inside the admitted write transaction.
@@ -348,39 +383,47 @@ pub struct SyncState {
 
 /// Read complete coverage, retained meanings and pending identities from one local snapshot.
 pub async fn state(store: &ClientStore) -> anyhow::Result<SyncState> {
-    let mut transaction = store.pool.begin().await?;
-    let checkpoint = lineage::current_checkpoint(&mut transaction, store.account).await?;
-    let interpretation = lineage::interpretation(&mut transaction, store.account).await?;
-    let mut pending = Vec::new();
-    for row in sqlx::query_file!("sql/retention/pending.sql")
-        .fetch_all(&mut *transaction)
-        .await?
-    {
-        let key = RecordKey {
-            account: row.account.parse()?,
-            id: crate::payload::record_id(&row.kind, &row.record_id)?,
-        };
-        check_account(store, key)?;
-        if let Some(record) = client::load(&mut transaction, key).await? {
-            pending.push(crate::read::review::ReviewRow {
-                record,
-                review: review::load(&mut transaction, key).await?,
-                authorization_hold: crate::enrollment::holds::actor_in(&mut transaction, key)
-                    .await?,
-            });
-        }
-    }
-    let (baselines, ancestry) = match interpretation {
-        Some(value) => (value.baselines, Some(value.lineage)),
-        None => (vec![], None),
-    };
-    transaction.commit().await?;
-    Ok(SyncState {
-        checkpoint,
-        baselines,
-        lineage: ancestry,
-        pending,
-    })
+    store
+        .key_access
+        .scope(async {
+            let mut transaction = store.pool.begin().await?;
+            let checkpoint = lineage::current_checkpoint(&mut transaction, store.account).await?;
+            let interpretation = lineage::interpretation(&mut transaction, store.account).await?;
+            let mut pending = Vec::new();
+            for row in sqlx::query_file!("sql/retention/pending.sql")
+                .fetch_all(&mut *transaction)
+                .await?
+            {
+                let key = RecordKey {
+                    account: row.account.parse()?,
+                    id: crate::payload::record_id(&row.kind, &row.record_id)?,
+                };
+                check_account(store, key)?;
+                if let Some(record) = client::load(&mut transaction, key).await? {
+                    pending.push(crate::read::review::ReviewRow {
+                        record,
+                        review: review::load(&mut transaction, key).await?,
+                        authorization_hold: crate::enrollment::holds::actor_in(
+                            &mut transaction,
+                            key,
+                        )
+                        .await?,
+                    });
+                }
+            }
+            let (baselines, ancestry) = match interpretation {
+                Some(value) => (value.baselines, Some(value.lineage)),
+                None => (vec![], None),
+            };
+            transaction.commit().await?;
+            Ok(SyncState {
+                checkpoint,
+                baselines,
+                lineage: ancestry,
+                pending,
+            })
+        })
+        .await
 }
 
 /// Apply an explicit server stale response atomically with release of its matching frozen proposal.
@@ -389,25 +432,31 @@ pub async fn stale(
     change: &clacks_sync::client::PreparedChange,
     observed: &Observation,
 ) -> anyhow::Result<ClientUpdate> {
-    check_account(store, change.key())?;
-    check_account(store, observed.key())?;
-    let mut transaction = store.write().await?;
-    let evidence = evidence(&mut transaction, store.account).await?;
-    if observed.key() != change.key()
-        && let Observation::Accepted(value) = observed
-    {
-        let previous = current(&mut transaction, value.key()).await?;
-        let mut update = clacks_sync::client::receive_accepted(&previous, value, &evidence.view())?;
-        store_update(&mut transaction, &previous, &mut update).await?;
-        metadata::binding::remove(&mut transaction, value.key()).await?;
-        metadata::binding::insert(&mut transaction, value.key()).await?;
-    }
-    let previous = current(&mut transaction, change.key()).await?;
-    let mut update =
-        clacks_sync::client::receive_stale(&previous, change, observed, &evidence.view())?;
-    store_update(&mut transaction, &previous, &mut update).await?;
-    transaction.commit().await?;
-    Ok(update)
+    store
+        .key_access
+        .scope(async {
+            check_account(store, change.key())?;
+            check_account(store, observed.key())?;
+            let mut transaction = store.write().await?;
+            let evidence = evidence(&mut transaction, store.account).await?;
+            if observed.key() != change.key()
+                && let Observation::Accepted(value) = observed
+            {
+                let previous = current(&mut transaction, value.key()).await?;
+                let mut update =
+                    clacks_sync::client::receive_accepted(&previous, value, &evidence.view())?;
+                store_update(&mut transaction, &previous, &mut update).await?;
+                metadata::binding::remove(&mut transaction, value.key()).await?;
+                metadata::binding::insert(&mut transaction, value.key()).await?;
+            }
+            let previous = current(&mut transaction, change.key()).await?;
+            let mut update =
+                clacks_sync::client::receive_stale(&previous, change, observed, &evidence.view())?;
+            store_update(&mut transaction, &previous, &mut update).await?;
+            transaction.commit().await?;
+            Ok(update)
+        })
+        .await
 }
 
 /// Persist a hub's returned recovery comparison while retaining current local edits.
@@ -416,17 +465,22 @@ pub async fn receive_review(
     store: &ClientStore,
     input: &ReviewInput,
 ) -> anyhow::Result<ClientUpdate> {
-    let key = input.shared.key();
-    check_account(store, key)?;
-    let mut transaction = store.write().await?;
-    let previous = current(&mut transaction, key).await?;
-    let mut update = clacks_sync::client::returned::receive_review(&previous, input)?;
-    store_update(&mut transaction, &previous, &mut update).await?;
-    metadata::binding::remove(&mut transaction, key).await?;
-    metadata::binding::insert(&mut transaction, key).await?;
-    transaction.commit().await?;
-    tracing::info!(event="sync.recovery.review_committed", account_id=%store.account, record_id=%key.id, reason=?input.reason);
-    Ok(update)
+    store
+        .key_access
+        .scope(async {
+            let key = input.shared.key();
+            check_account(store, key)?;
+            let mut transaction = store.write().await?;
+            let previous = current(&mut transaction, key).await?;
+            let mut update = clacks_sync::client::returned::receive_review(&previous, input)?;
+            store_update(&mut transaction, &previous, &mut update).await?;
+            metadata::binding::remove(&mut transaction, key).await?;
+            metadata::binding::insert(&mut transaction, key).await?;
+            transaction.commit().await?;
+            tracing::info!(event="sync.recovery.review_committed", account_id=%store.account, record_id=%key.id, reason=?input.reason);
+            Ok(update)
+        })
+        .await
 }
 
 /// Result of explicitly retrying a deletion against current accepted references.
@@ -456,47 +510,56 @@ pub async fn retry_deletion(
     expected: &ClientRecord,
     shown: &ReviewInput,
 ) -> anyhow::Result<RetryDeletionOutcome> {
-    check_account(store, expected.key())?;
-    let mut transaction = store.write().await?;
-    if !matches_review(&mut transaction, expected, shown).await? {
-        let current = match client::load(&mut transaction, expected.key()).await? {
-            Some(record) => Some(Box::new(crate::read::review::ReviewRow {
-                record,
-                review: review::load(&mut transaction, expected.key()).await?,
-                authorization_hold: crate::enrollment::holds::actor_in(
-                    &mut transaction,
-                    expected.key(),
-                )
-                .await?,
-            })),
-            None => None,
-        };
-        return Ok(RetryDeletionOutcome::Stale { current });
-    }
-    anyhow::ensure!(
-        matches!(
-            shown.reason,
-            clacks_sync::client::ReviewReason::Referenced { .. }
-        ) && matches!(shown.local, RecordState::Deleted),
-        "Only a blocked local deletion can retry"
-    );
-    let page =
-        crate::read::review::references::read_in(&mut transaction, expected.key(), None, 100)
+    store
+        .key_access
+        .scope(async {
+            check_account(store, expected.key())?;
+            let mut transaction = store.write().await?;
+            if !matches_review(&mut transaction, expected, shown).await? {
+                let current = match client::load(&mut transaction, expected.key()).await? {
+                    Some(record) => Some(Box::new(crate::read::review::ReviewRow {
+                        record,
+                        review: review::load(&mut transaction, expected.key()).await?,
+                        authorization_hold: crate::enrollment::holds::actor_in(
+                            &mut transaction,
+                            expected.key(),
+                        )
+                        .await?,
+                    })),
+                    None => None,
+                };
+                return Ok(RetryDeletionOutcome::Stale { current });
+            }
+            anyhow::ensure!(
+                matches!(
+                    shown.reason,
+                    clacks_sync::client::ReviewReason::Referenced { .. }
+                ) && matches!(shown.local, RecordState::Deleted),
+                "Only a blocked local deletion can retry"
+            );
+            let page = crate::read::review::references::read_in(
+                &mut transaction,
+                expected.key(),
+                None,
+                100,
+            )
             .await?;
-    if page.total > 0 {
-        return Ok(RetryDeletionOutcome::StillReferenced { page });
-    }
-    let record = resolve_in(
-        &mut transaction,
-        store.account,
-        expected,
-        shown,
-        RecordState::Deleted,
-    )
-    .await?;
-    transaction.commit().await?;
-    tracing::info!(event = "deletion.retry_ready", record_id = %expected.key().id);
-    Ok(RetryDeletionOutcome::Ready {
-        record: Box::new(record),
-    })
+            if page.total > 0 {
+                return Ok(RetryDeletionOutcome::StillReferenced { page });
+            }
+            let record = resolve_in(
+                &mut transaction,
+                store.account,
+                expected,
+                shown,
+                RecordState::Deleted,
+            )
+            .await?;
+            transaction.commit().await?;
+            tracing::info!(event = "deletion.retry_ready", record_id = %expected.key().id);
+            Ok(RetryDeletionOutcome::Ready {
+                record: Box::new(record),
+            })
+        })
+        .await
 }

@@ -8,31 +8,66 @@ use crate::{
     enrollment::ApprovalPurpose,
     store::{AccountStore, metadata::account, synchronization},
 };
-use clacks_client_store::{store::ClientStore, synchronization as client_sync};
-use clacks_model::ids::QsoId;
+use clacks_client_store::{
+    protected::WorkspaceKeyProvider, store::ClientStore, synchronization as client_sync,
+};
+use clacks_model::{
+    directory::values::{DirectoryLogin, DirectoryProvider, DirectorySettings},
+    ids::QsoId,
+};
 use clacks_sync::record::{RecordId, RecordKey, RecordState, RecordValue};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+use zeroize::Zeroizing;
 
-#[tokio::test]
+#[test]
 #[ignore = "requires an exclusively owned CLACKS_RESTORE_CONTAINER and PostgreSQL snapshot tools; run alone"]
-async fn retention_recovers_from_older_database() -> anyhow::Result<()> {
+fn retention_recovers_from_older_database() -> anyhow::Result<()> {
+    // The existing multi-client scenario retains large futures in debug builds.
+    let worker = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(verify_archive_recovery())
+        })?;
+    match worker.join() {
+        Ok(result) => result,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+/// Exercise recovery of accepted and pending records from the restored archive.
+async fn verify_archive_recovery() -> anyhow::Result<()> {
     let database = database::Database::selected()?;
     let directory = tempfile::tempdir()?;
     let archive = directory.path().join("before-retention.dump");
     let mut native = NativeAccount::create().await?;
     let owner = native.first.account;
+    let wrapping = native
+        .store
+        .wrapping
+        .clone()
+        .expect("native authority fixture configures wrapping keys");
+    let workspace_keys = Arc::new(WorkspaceKeys::default());
 
     let first = ClientStore::create(
         &directory.path().join("first.sqlite"),
         owner,
         Default::default(),
     )
-    .await?;
+    .await?
+    .with_workspace_key_provider(workspace_keys.clone());
     let second = ClientStore::create(
         &directory.path().join("second.sqlite"),
         owner,
         Default::default(),
     )
-    .await?;
+    .await?
+    .with_workspace_key_provider(workspace_keys.clone());
     bind(&first, &native.first, None).await?;
     bind(&second, &native.second, None).await?;
     pull(&native.store, &native.first, &first).await?;
@@ -66,6 +101,30 @@ async fn retention_recovers_from_older_database() -> anyhow::Result<()> {
     )
     .await?;
     publish(&native.store, &native.first, &first, directory_key).await?;
+    let settings_key = RecordKey {
+        account: owner,
+        id: RecordId::DirectorySettings,
+    };
+    let old_settings = DirectorySettings {
+        selected: Some(DirectoryProvider::HamQth),
+        qrz: Some(DirectoryLogin {
+            username: "restore-qrz".into(),
+            password: "restore-old-credential".into(),
+        }),
+        hamqth: Some(DirectoryLogin {
+            username: "restore-hamqth".into(),
+            password: "restore-unchanged-credential".into(),
+        }),
+    };
+    save(
+        &first,
+        settings_key,
+        RecordState::Live(RecordValue::DirectorySettings(Box::new(
+            old_settings.clone(),
+        ))),
+    )
+    .await?;
+    publish(&native.store, &native.first, &first, settings_key).await?;
     let first_ack = pull(&native.store, &native.first, &first).await?;
 
     let other = qso(QsoId::new(), Default::default());
@@ -85,7 +144,7 @@ async fn retention_recovers_from_older_database() -> anyhow::Result<()> {
 
     native.store.close().await;
     database.snapshot(&archive)?;
-    native.store = reopen().await?;
+    native.store = reopen(wrapping.clone()).await?;
 
     let third_authority = native
         .authorize("Third desktop", ApprovalPurpose::New)
@@ -123,7 +182,9 @@ async fn retention_recovers_from_older_database() -> anyhow::Result<()> {
     let directory_accepted = publish(&native.store, &native.first, &first, directory_key).await?;
 
     let third_path = directory.path().join("third.sqlite");
-    let third = ClientStore::create(&third_path, owner, Default::default()).await?;
+    let third = ClientStore::create(&third_path, owner, Default::default())
+        .await?
+        .with_workspace_key_provider(workspace_keys.clone());
     let old_binding = bind(&third, &third_authority, None).await?;
     pull(&native.store, &third_authority, &third).await?;
 
@@ -132,6 +193,20 @@ async fn retention_recovers_from_older_database() -> anyhow::Result<()> {
 
     pull(&native.store, &native.second, &second).await?;
     pull(&native.store, &third_authority, &third).await?;
+
+    let removed_login = DirectorySettings {
+        qrz: None,
+        ..old_settings.clone()
+    };
+    save(
+        &third,
+        settings_key,
+        RecordState::Live(RecordValue::DirectorySettings(Box::new(
+            removed_login.clone(),
+        ))),
+    )
+    .await?;
+    let settings_accepted = publish(&native.store, &third_authority, &third, settings_key).await?;
 
     let imported = imported_status(&contact)?;
     let imported_key = RecordKey {
@@ -229,9 +304,28 @@ async fn retention_recovers_from_older_database() -> anyhow::Result<()> {
 
     native.store.close().await;
     database.restore(&archive)?;
-    native.store = reopen().await?;
+    native.store = reopen(wrapping.clone()).await?;
 
-    let third = ClientStore::open(&third_path, owner, Default::default()).await?;
+    let third = ClientStore::open(&third_path, owner, Default::default())
+        .await?
+        .with_workspace_key_provider(workspace_keys);
+    let restored = crate::store::directory::current(
+        &mut *native.store.pool.acquire().await?,
+        owner,
+        &wrapping,
+    )
+    .await?;
+    assert_eq!(
+        restored.settings, old_settings,
+        "the restored archive must contain the credential removed after the backup"
+    );
+    assert_eq!(
+        clacks_client_store::directory::load_settings(&third)
+            .await?
+            .and_then(|record| record.working_state().cloned()),
+        Some(settings_accepted.state().clone()),
+        "the reopened desktop must carry the accepted removal"
+    );
     assert!(
         synchronization::acknowledge(&native.store, &third_authority, &newer)
             .await
@@ -331,14 +425,15 @@ async fn retention_recovers_from_older_database() -> anyhow::Result<()> {
     }
 
     let clacks_sync::record::Observation::Accepted(returned) =
-        synchronization::context::observation(&mut connection, &recovered, key).await?
+        synchronization::context::observation(&mut connection, &recovered, key, None).await?
     else {
         anyhow::bail!("corrected QSO not recovered");
     };
     assert_eq!(returned.state(), corrected.state());
     assert_eq!(returned.stamp.accepted_at(), corrected.stamp.accepted_at());
     let clacks_sync::record::Observation::Accepted(directory_return) =
-        synchronization::context::observation(&mut connection, &recovered, directory_key).await?
+        synchronization::context::observation(&mut connection, &recovered, directory_key, None)
+            .await?
     else {
         anyhow::bail!("Retired author's directory history was not recovered")
     };
@@ -348,8 +443,30 @@ async fn retention_recovers_from_older_database() -> anyhow::Result<()> {
         "restore must preserve original provider lookup tuple and complete winner"
     );
 
+    let clacks_sync::record::Observation::Accepted(settings_return) =
+        synchronization::context::observation(
+            &mut connection,
+            &recovered,
+            settings_key,
+            Some(&wrapping),
+        )
+        .await?
+    else {
+        anyhow::bail!("post-backup directory settings were not recovered");
+    };
+    assert_eq!(
+        settings_return.state(),
+        &RecordState::Live(RecordValue::DirectorySettings(Box::new(removed_login))),
+        "recovering the accepted removal must leave the other login intact"
+    );
+    assert_eq!(
+        settings_return.stamp.accepted_at(),
+        settings_accepted.stamp.accepted_at()
+    );
+
     let clacks_sync::record::Observation::Accepted(imported_return) =
-        synchronization::context::observation(&mut connection, &recovered, imported_key).await?
+        synchronization::context::observation(&mut connection, &recovered, imported_key, None)
+            .await?
     else {
         anyhow::bail!("post-backup imported evidence not recovered");
     };
@@ -360,13 +477,19 @@ async fn retention_recovers_from_older_database() -> anyhow::Result<()> {
     );
 
     assert!(matches!(
-        synchronization::context::observation(&mut connection, &recovered, unsent_key).await?,
+        synchronization::context::observation(&mut connection, &recovered, unsent_key, None)
+            .await?,
         clacks_sync::record::Observation::Absent { .. }
     ));
 
     let clacks_sync::record::Observation::Accepted(original_return) =
-        synchronization::context::observation(&mut connection, &recovered, revoked_accepted.key())
-            .await?
+        synchronization::context::observation(
+            &mut connection,
+            &recovered,
+            revoked_accepted.key(),
+            None,
+        )
+        .await?
     else {
         anyhow::bail!("revoked author's accepted contribution disappeared");
     };
@@ -392,13 +515,43 @@ async fn retention_recovers_from_older_database() -> anyhow::Result<()> {
 }
 
 /// Reopen the restricted runtime pool without inventing a new server identity.
-async fn reopen() -> anyhow::Result<AccountStore> {
-    Ok(AccountStore::new(
+async fn reopen(wrapping: Arc<crate::secrets::keys::WrappingKeys>) -> anyhow::Result<AccountStore> {
+    let mut store = AccountStore::new(
         sqlx::postgres::PgPoolOptions::new()
             .max_connections(4)
             .connect(&std::env::var("CLACKS_TEST_RUNTIME_DATABASE_URL")?)
             .await?,
-    ))
+    );
+    store.wrapping = Some(wrapping);
+    Ok(store)
+}
+
+/// Keeps workspace keys outside both databases across the archive restore.
+#[derive(Default)]
+struct WorkspaceKeys(Mutex<BTreeMap<String, Zeroizing<[u8; 32]>>>);
+
+impl WorkspaceKeyProvider for WorkspaceKeys {
+    fn load(&self, reference: &str) -> anyhow::Result<Option<Zeroizing<[u8; 32]>>> {
+        Ok(self
+            .0
+            .lock()
+            .expect("fixture key map remains available")
+            .get(reference)
+            .cloned())
+    }
+
+    fn store(&self, reference: &str, key: &[u8; 32]) -> anyhow::Result<()> {
+        let former = self
+            .0
+            .lock()
+            .expect("fixture key map remains available")
+            .insert(reference.into(), Zeroizing::new(*key));
+        assert!(
+            former.is_none(),
+            "a persisted workspace key must not be replaced"
+        );
+        Ok(())
+    }
 }
 
 /// A source-only positive claim, without fabricated dispatch or provider response history.

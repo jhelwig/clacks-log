@@ -3,9 +3,11 @@
 pub(crate) mod contact;
 mod definitions;
 mod directory;
+mod directory_settings;
 mod service;
 mod shared;
 
+use crate::secrets::keys::WrappingKeys;
 use clacks_model::service::evidence::ServiceRecordId;
 use clacks_sync::record::{RecordId, RecordKey, RecordState, RecordValue};
 use sqlx::PgConnection;
@@ -13,6 +15,7 @@ use sqlx::PgConnection;
 /// Select the relational discriminator for a native identity.
 pub(crate) fn kind(id: RecordId) -> &'static str {
     match id {
+        RecordId::DirectorySettings => "directory_settings",
         RecordId::Directory(_) => "directory",
         RecordId::Qso(_) => "qso",
         RecordId::Tag(_) => "tag",
@@ -38,6 +41,7 @@ pub(crate) fn kind(id: RecordId) -> &'static str {
 /// Decode a stored native identity while retaining its kind and service subtype.
 pub(crate) fn record_id(kind: &str, value: &str) -> anyhow::Result<RecordId> {
     Ok(match kind {
+        "directory_settings" if value == "directory_settings" => RecordId::DirectorySettings,
         "directory" => RecordId::Directory(value.parse()?),
         "qso" => RecordId::Qso(value.parse()?),
         "tag" => RecordId::Tag(value.parse()?),
@@ -80,6 +84,7 @@ pub(crate) async fn insert(
     connection: &mut PgConnection,
     key: RecordKey,
     state: &RecordState,
+    wrapping: Option<&WrappingKeys>,
 ) -> anyhow::Result<i64> {
     state.validate(key)?;
     identity(connection, key).await?;
@@ -98,6 +103,10 @@ pub(crate) async fn insert(
     .await?;
     match state {
         RecordState::Deleted => {}
+        RecordState::Live(RecordValue::DirectorySettings(value)) => {
+            directory_settings::insert(connection, key.account, row.payload_id, value, wrapping)
+                .await?
+        }
         RecordState::Live(RecordValue::Directory(value)) => {
             directory::insert(connection, key.account, row.payload_id, value).await?
         }
@@ -120,6 +129,7 @@ pub(crate) async fn load(
     connection: &mut PgConnection,
     key: RecordKey,
     payload: i64,
+    wrapping: Option<&WrappingKeys>,
 ) -> anyhow::Result<RecordState> {
     let row = sqlx::query_file!(
         "sql/persistence/payload/select.sql",
@@ -140,6 +150,11 @@ pub(crate) async fn load(
     } else {
         anyhow::ensure!(roots == 1, "live payload must have exactly one native root");
         match key.id {
+            RecordId::DirectorySettings => {
+                RecordState::Live(RecordValue::DirectorySettings(Box::new(
+                    directory_settings::load(connection, key.account, payload, wrapping).await?,
+                )))
+            }
             RecordId::Directory(id) => RecordState::Live(RecordValue::Directory(Box::new(
                 directory::load(connection, key.account, payload, id).await?,
             ))),

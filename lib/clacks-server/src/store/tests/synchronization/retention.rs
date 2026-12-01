@@ -233,7 +233,7 @@ async fn retention_installation_preserves_versions_and_is_idle_stable() -> anyho
     let installed = account::load(&mut read, key.account).await?;
     let evidence = account::interpretation(&mut read, key.account).await?;
     let clacks_sync::record::Observation::Accepted(projected) =
-        synchronization::context::observation(&mut read, &installed, key).await?
+        synchronization::context::observation(&mut read, &installed, key, None).await?
     else {
         anyhow::bail!("current QSO disappeared");
     };
@@ -435,7 +435,8 @@ async fn retention_prunes_installations_and_returns_below_floor() -> anyhow::Res
     assert!(
         synchronization::context::exact(
             &mut read,
-            &clacks_sync::service::VersionReference::from(&oldest)
+            &clacks_sync::service::VersionReference::from(&oldest),
+            None
         )
         .await?
         .is_none(),
@@ -571,14 +572,14 @@ async fn retention_reclaims_bodies_without_losing_obligations() -> anyhow::Resul
     let mut read = native.store.pool.acquire().await?;
     for obsolete in &old {
         assert!(
-            synchronization::context::exact(&mut read, &VersionReference::from(obsolete))
+            synchronization::context::exact(&mut read, &VersionReference::from(obsolete), None)
                 .await?
                 .is_none(),
             "a journal descriptor must not root an otherwise unused QSO body"
         );
     }
     assert!(
-        synchronization::context::exact(&mut read, &VersionReference::from(&deleted))
+        synchronization::context::exact(&mut read, &VersionReference::from(&deleted), None)
             .await?
             .is_none(),
         "an equivalent current tombstone replaces the old envelope representation"
@@ -586,7 +587,7 @@ async fn retention_reclaims_bodies_without_losing_obligations() -> anyhow::Resul
 
     let current = account::load(&mut read, native.first.account).await?;
     assert!(
-        matches!(synchronization::context::observation(&mut read, &current, deleted.key()).await?, Observation::Accepted(value) if matches!(value.state(), RecordState::Deleted))
+        matches!(synchronization::context::observation(&mut read, &current, deleted.key(), None).await?, Observation::Accepted(value) if matches!(value.state(), RecordState::Deleted))
     );
     drop(read);
 

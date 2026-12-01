@@ -117,8 +117,11 @@ Missing/closed actors require browser approval for a fresh identity; existing
 authorized actors retain their identity when replacing credentials. Local old-
 actor pending work remains held for explicit reconciliation after catch-up.
 
-Desktop credentials live in the native macOS/Windows credential store, not in
-SQLite or the workspace directory. A database copy alone does not copy them.
-Use the workbench connection workflow to authorize again when needed. Interrupted
+Desktop authorization credentials and the workspace payload key live in the
+native macOS or Windows credential store. A SQLite copy alone does not include
+those native entries. Restore access to the matching key to read protected
+callsign lookup payloads and any pending settings edits. Use the workbench
+connection workflow to authorize again when authorization credentials are
+missing. Interrupted
 local completion can resume from the original workspace's saved attempt without
 reassigning standalone contacts or inventing a synchronization checkpoint.

@@ -1,4 +1,4 @@
-//! Client-direct directory values, independent of credentials and recorded QSO facts.
+//! Callsign directory settings and lookup results.
 
 pub mod record;
 pub mod values;

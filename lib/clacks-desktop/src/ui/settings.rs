@@ -1,5 +1,6 @@
 //! One desktop Settings session, with shared Apply and dismissal.
 
+mod directory;
 pub(super) mod draft;
 #[cfg(test)]
 mod tests;
@@ -38,6 +39,7 @@ enum Section {
     Equipment,
     /// Server connection and browser sign-in.
     Connection,
+    CallsignLookup,
     /// Local receiver configuration.
     WsSuite,
     /// Client theme, scale, and fonts.
@@ -52,6 +54,7 @@ impl Section {
             Self::StationProfiles => "Station profiles",
             Self::Equipment => "Equipment",
             Self::Connection => "Connection",
+            Self::CallsignLookup => "Callsign lookup",
             Self::WsSuite => "WS Suite",
             Self::Appearance => "Appearance",
         }
@@ -65,6 +68,7 @@ struct Applying {
     account: Option<oneshot::Receiver<SettingsResponse>>,
     /// A receiver preference response is outstanding.
     receiver: bool,
+    directory: Option<oneshot::Receiver<SettingsResponse>>,
 }
 
 /// State scoped to one opening of the Settings screen.
@@ -85,6 +89,9 @@ pub(super) struct SettingsScreen {
     appearance_error: bool,
     /// A busy runtime could not accept sign-in cancellation.
     close_error: bool,
+    directory: Option<directory::Draft>,
+    directory_load: Option<oneshot::Receiver<SettingsResponse>>,
+    directory_error: Option<String>,
 }
 
 impl SettingsScreen {
@@ -101,6 +108,7 @@ impl SettingsScreen {
                 .draft
                 .section_failed(|id| matches!(id, RecordId::Equipment(_))),
             Section::Connection => false,
+            Section::CallsignLookup => self.directory_error.is_some(),
             Section::WsSuite => !self.receiver_errors.is_empty(),
             Section::Appearance => self.appearance_error,
         }
@@ -120,11 +128,12 @@ impl SettingsScreen {
 }
 
 /// Navigation order shared by status and section buttons.
-const SECTIONS: [Section; 6] = [
+const SECTIONS: [Section; 7] = [
     Section::Logbooks,
     Section::StationProfiles,
     Section::Equipment,
     Section::Connection,
+    Section::CallsignLookup,
     Section::WsSuite,
     Section::Appearance,
 ];
@@ -158,6 +167,9 @@ impl DesktopApp {
             receiver_errors: Vec::new(),
             appearance_error: false,
             close_error: false,
+            directory: None,
+            directory_load: None,
+            directory_error: None,
         };
         screen.navigate(destination);
         self.settings_intent.send_replace(Some(id));
@@ -185,6 +197,16 @@ impl DesktopApp {
                 .open(&self.ws_suite_view.borrow(), &self.commands);
         }
         self.poll_settings_apply(&mut screen);
+        screen.poll_directory();
+        if screen.section == Section::CallsignLookup
+            && basis.is_some()
+            && !connection_busy
+            && screen.directory.is_none()
+            && screen.directory_load.is_none()
+            && screen.directory_error.is_none()
+        {
+            screen.load_directory(&self.settings_requests);
+        }
         if !self.ws_suite.reception_failed() {
             screen
                 .receiver_errors
@@ -195,7 +217,12 @@ impl DesktopApp {
         let reviewing = screen.draft.reviewing();
         let popup_open = egui::Popup::is_any_open(ui.ctx());
         let workspace_editable = snapshot.is_some() && !connection_busy;
-        let workspace_dirty = screen.draft.dirty() || self.ws_suite.changed();
+        let workspace_dirty = screen.draft.dirty()
+            || self.ws_suite.changed()
+            || screen
+                .directory
+                .as_ref()
+                .is_some_and(directory::Draft::dirty);
         let dirty = workspace_dirty || self.appearance.changed();
 
         let mut submit = false;
@@ -302,6 +329,21 @@ impl DesktopApp {
                             self.enrollment
                                 .show_section(ui, &self.commands, &enrollment);
                         }
+                        Section::CallsignLookup if snapshot.is_some() => {
+                            ui.add_enabled_ui(workspace_editable, |ui| {
+                                if let Some(draft) = &mut screen.directory {
+                                    draft.show(ui, screen.directory_error.as_deref());
+                                } else if let Some(error) = &screen.directory_error {
+                                    feedback::problem(ui, error);
+                                    if ui.button("Retry").clicked() {
+                                        screen.load_directory(&self.settings_requests);
+                                    }
+                                } else {
+                                    ui.spinner();
+                                    ui.label("Loading callsign lookup settings…");
+                                }
+                            });
+                        }
                         section => {
                             let Some(snapshot) = &snapshot else {
                                 match state {
@@ -388,6 +430,40 @@ impl DesktopApp {
         screen.receiver_errors.clear();
         screen.appearance_error = false;
         let mut applying = Applying::default();
+        if let Some(draft) = &screen.directory
+            && draft.dirty()
+        {
+            let directory::Submission {
+                expected,
+                original,
+                next,
+            } = draft.submission();
+            match next.validate() {
+                Ok(()) => {
+                    let (reply, result) = oneshot::channel();
+                    let request = SettingsRequest {
+                        action: SettingsAction::ApplyDirectory {
+                            expected,
+                            original,
+                            next,
+                        },
+                        reply,
+                    };
+                    if self.settings_requests.try_send(request).is_ok() {
+                        screen.directory_error = None;
+                        applying.directory = Some(result);
+                    } else {
+                        screen.directory_error =
+                            Some("Could not submit callsign lookup settings. Try again.".into());
+                    }
+                }
+                Err(_) => {
+                    screen.directory_error = Some(
+                        "Enter a username and password for each login you want to save.".into(),
+                    )
+                }
+            }
+        }
         if let Some(snapshot) = snapshot {
             let definitions = self.settings.observe_for_settings(snapshot);
             let changes = screen.draft.submit(snapshot, definitions);
@@ -471,10 +547,89 @@ impl DesktopApp {
                 screen.receiver_errors.push(error);
             }
         }
-        if applying.account.is_none() && !applying.receiver {
+        if let Some(receiver) = &mut applying.directory
+            && let Some(response) = directory_response(receiver)
+        {
+            applying.directory = None;
+            let response = match response {
+                SettingsResponse::RefreshFailed { outcome, .. } => *outcome,
+                response => response,
+            };
+            match response {
+                SettingsResponse::ApplyDirectory(
+                    crate::directory::settings::ApplyOutcome::Applied(view),
+                ) => {
+                    let crate::directory::settings::View { basis, settings } = *view;
+                    screen.directory = Some(directory::Draft::new(basis, settings));
+                }
+                SettingsResponse::ApplyDirectory(
+                    crate::directory::settings::ApplyOutcome::Stale,
+                ) => {
+                    screen.directory_error = Some(
+                        "Callsign lookup settings changed. Reopen Settings to edit the current values.".into()
+                    );
+                }
+                SettingsResponse::ApplyDirectory(
+                    crate::directory::settings::ApplyOutcome::Invalid(error),
+                ) => screen.directory_error = Some(error.to_string()),
+                SettingsResponse::Failed(error) => screen.directory_error = Some(error),
+                _ => {
+                    screen.directory_error =
+                        Some("Could not confirm the callsign lookup changes.".into())
+                }
+            }
+        }
+        if applying.account.is_none() && !applying.receiver && applying.directory.is_none() {
             screen.applying = None;
             screen.draft.clear_forms();
             self.ws_suite.reset_form();
         }
+    }
+}
+
+impl SettingsScreen {
+    fn load_directory(&mut self, requests: &tokio::sync::mpsc::Sender<SettingsRequest>) {
+        let (reply, result) = oneshot::channel();
+        if requests
+            .try_send(SettingsRequest {
+                action: SettingsAction::ReadDirectory,
+                reply,
+            })
+            .is_ok()
+        {
+            self.directory_error = None;
+            self.directory_load = Some(result);
+        } else {
+            self.directory_error =
+                Some("Could not request callsign lookup settings. Try again.".into());
+        }
+    }
+
+    fn poll_directory(&mut self) {
+        if let Some(receiver) = &mut self.directory_load
+            && let Some(response) = directory_response(receiver)
+        {
+            self.directory_load = None;
+            match response {
+                SettingsResponse::Directory(crate::directory::settings::View {
+                    basis,
+                    settings,
+                }) => self.directory = Some(directory::Draft::new(basis, settings)),
+                SettingsResponse::Failed(error) => self.directory_error = Some(error),
+                _ => self.directory_error = Some("Could not read callsign lookup settings.".into()),
+            }
+        }
+    }
+}
+
+fn directory_response(
+    receiver: &mut oneshot::Receiver<SettingsResponse>,
+) -> Option<SettingsResponse> {
+    match receiver.try_recv() {
+        Ok(response) => Some(response),
+        Err(oneshot::error::TryRecvError::Empty) => None,
+        Err(oneshot::error::TryRecvError::Closed) => Some(SettingsResponse::Failed(
+            "Could not confirm the callsign lookup settings operation.".into(),
+        )),
     }
 }

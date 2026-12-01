@@ -64,8 +64,6 @@ pub(crate) enum SessionCommand {
     Export(export::Request),
     /// Retry only after the previous failed open has settled.
     RetryOpen,
-    /// Retry local directory access without restarting synchronization or authorization.
-    RetryDirectoryStorage,
     /// Verify stored settings after an operation lost its acknowledgment.
     RecoverSettingsView,
     /// Stop admitting work and begin resource cleanup.
@@ -116,12 +114,12 @@ pub(crate) struct SessionResources {
     pub lookup: watch::Sender<Option<crate::directory::lookup::LookupClient>>,
     /// Local commit notification shared with both sync and native history.
     pub contact_changes: watch::Sender<()>,
-    /// Directory installation and diagnostic outputs owned by this workspace session.
-    pub directory: crate::directory::provisioning::Outputs,
     /// Nonsecret enrollment progress delivered to the native connection dialog.
     pub enrollment_updates: watch::Sender<crate::enrollment::EnrollmentStatus>,
     /// Selected physical workspace and output locations.
     pub paths: WorkspacePaths,
+    /// Credential store protecting local record payloads.
+    pub workspace_keys: Arc<dyn clacks_client_store::protected::WorkspaceKeyProvider>,
     /// Bound endpoint, already accepting before database initialization.
     pub listener: ActivationListener,
     /// Providers and writer retained through work draining.
@@ -248,9 +246,9 @@ pub(crate) async fn run(
         ws_suite,
         lookup,
         contact_changes: local_changes,
-        directory,
         enrollment_updates,
         paths,
+        workspace_keys,
         listener,
         telemetry,
         activation,
@@ -276,7 +274,7 @@ pub(crate) async fn run(
     let mut receiver_pairs = crate::ws_suite::pairing::Pairing::default();
     let mut receiver_commands: Option<mpsc::Sender<crate::ws_suite::ReceiverRequest>> = None;
     let mut lookup_stop = CancellationToken::new();
-    let (workspace_binding, workspace_binding_view) = watch::channel(None);
+    let (workspace_binding, _) = watch::channel(None);
     let mut lookup_client: Option<crate::directory::lookup::LookupClient> = None;
     let mut sync_control = crate::synchronization::Control::default();
     let mut export_work = JoinSet::new();
@@ -285,7 +283,6 @@ pub(crate) async fn run(
     let mut import_stop = CancellationToken::new();
     let (sync_updates, mut sync_progress) =
         watch::channel(crate::synchronization::Status::Disconnected);
-    let mut directory_progress = directory.status.subscribe();
     let mut settings_progress = settings_updates.subscribe();
     let mut geography_opening = JoinSet::new();
     crate::geography::runtime::begin(&mut geography_opening, geography_bundle);
@@ -300,7 +297,7 @@ pub(crate) async fn run(
     let mut sync_requested = false;
     let mut reads = settings_view::Recovery::default();
     let mut opening = JoinSet::new();
-    opening::begin(&mut opening, paths.clone());
+    opening::begin(&mut opening, paths.clone(), workspace_keys.clone());
 
     let mut attempt_started = Instant::now();
     let mut opened: Option<OpenedWorkspace> = None;
@@ -432,13 +429,10 @@ pub(crate) async fn run(
                 Some(SessionCommand::RetryOpen) if closing.is_none() && opening.is_empty() && opened.is_none() => {
                     publish(&status, &context, SessionStatus::Opening);
                     attempt_started = Instant::now();
-                    opening::begin(&mut opening, paths.clone());
+                    opening::begin(&mut opening, paths.clone(), workspace_keys.clone());
                     tracing::info!(event = "desktop.workspace_retry");
                 }
                 Some(SessionCommand::RetryOpen) => {},
-                Some(SessionCommand::RetryDirectoryStorage) => {
-                    if closing.is_none() { directory.retry.notify_one(); }
-                },
                 Some(SessionCommand::RecoverSettingsView) => {
                     if closing.is_none() && opened.is_some() { reads.schedule(); }
                 }
@@ -576,7 +570,7 @@ pub(crate) async fn run(
                     lookup_stop = CancellationToken::new();
                     attempt_started = Instant::now();
                     publish(&status, &context, SessionStatus::Opening);
-                    opening::begin(&mut opening, paths.clone());
+                    opening::begin(&mut opening, paths.clone(), workspace_keys.clone());
                 }
                 if enrollment_work.is_empty()
                     && closing.is_none()
@@ -616,6 +610,9 @@ pub(crate) async fn run(
             },
             _ = sync_progress.changed() => {
                 let synchronization = sync_progress.borrow_and_update().clone();
+                if let Some(client) = &lookup_client {
+                    client.refresh_settings().await;
+                }
                 let next = match &*status.borrow() {
                     SessionStatus::Ready {identity, restored_view_from, settings_read_error, ..} if closing.is_none() => Some(SessionStatus::Ready {identity:*identity, restored_view_from:*restored_view_from, settings_read_error: settings_read_error.clone(), synchronization}),
                     _ => None,
@@ -631,7 +628,7 @@ pub(crate) async fn run(
                             identity: *identity,
                             restored_view_from: *restored_view_from,
                             settings_read_error: settings_read_error.clone(),
-                            synchronization: crate::synchronization::Status::Failed("Synchronization task stopped unexpectedly".into()),
+                            synchronization: crate::synchronization::Status::Failed(crate::synchronization::SyncFailure::WorkerStopped),
                         }),
                         _ => None,
                     };
@@ -671,7 +668,7 @@ pub(crate) async fn run(
                                 }
                                 settings_updates.send_replace(Some(Arc::new(workspace.settings.clone())));
                                 workspace_binding.send_replace(clacks_client_store::identity::binding(&workspace.store).await?);
-                                let (client, runtime) = crate::directory::lookup::runtime::LookupRuntime::new(workspace.store.clone(), workspace_binding_view.clone(), directory.installed.subscribe(), context.clone()).await;
+                                let (client, runtime) = crate::directory::lookup::runtime::LookupRuntime::new(workspace.store.clone(), context.clone()).await;
                                 lookup.send_replace(Some(client.clone()));
                                 lookup_client = Some(client.clone());
                                 lookup_work.spawn(runtime.run(lookup_stop.clone()));
@@ -730,7 +727,7 @@ pub(crate) async fn run(
                     sync_control.stop = CancellationToken::new();
                     sync_work.spawn(crate::synchronization::run(
                         workspace.store.clone(), binding, local_changes.subscribe(),
-                        sync_updates.clone(), settings_updates.clone(), sync_control.clone(), directory.clone(),
+                        sync_updates.clone(), settings_updates.clone(), sync_control.clone(),
                     ).in_current_span().with_current_subscriber());
                 }
             },
@@ -765,9 +762,10 @@ pub(crate) async fn run(
                             let lookup = lookup_client.clone();
                             let store = workspace.store.clone();
                             let changes = local_changes.clone();
+                            let directory_upgrade = sync_control.directory_upgrade.clone();
                             work.spawn(async move {
                                 let shared = request.action.is_shared_write();
-                                let result = settings::execute(store, request, lookup, changes.clone()).await;
+                                let result = settings::execute(store, request, lookup, changes.clone(), &directory_upgrade).await;
                                 if shared && result.is_some() {changes.send_replace(());}
                                 result
                             }.in_current_span().with_current_subscriber());
@@ -780,9 +778,6 @@ pub(crate) async fn run(
             },
             completion = work.join_next(), if !work.is_empty() => {
                 if let Some(completion) = completion { settle_settings(completion, &settings_updates, &settings_basis, &context, &mut reads); }
-            },
-            changed = directory_progress.changed() => {
-                if changed.is_ok() && let Some(context) = context.get() { context.request_repaint(); }
             },
             _ = loss_check.tick() => {
                 if file_failure.load(std::sync::atomic::Ordering::Relaxed) && !file_failure_reported {

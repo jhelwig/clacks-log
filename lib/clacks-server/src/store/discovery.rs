@@ -145,9 +145,13 @@ impl Source {
                         account: client.account,
                         id: payload::record_id(&row.kind, &row.record_id)?,
                     };
-                    let head =
-                        synchronization::context::observation(&mut transaction, &current, key)
-                            .await?;
+                    let head = synchronization::context::observation(
+                        &mut transaction,
+                        &current,
+                        key,
+                        store.wrapping.as_deref(),
+                    )
+                    .await?;
                     if let clacks_sync::record::Observation::Accepted(value) = &head {
                         requirements.push(RecordRequirement {
                             key,
@@ -172,6 +176,7 @@ impl Source {
                             &mut transaction,
                             key,
                             retained.envelope_id,
+                            store.wrapping.as_deref(),
                         )
                         .await?;
                         if matches!(
@@ -242,6 +247,7 @@ impl Source {
                         &mut transaction,
                         key,
                         row.envelope_id,
+                        store.wrapping.as_deref(),
                     )
                     .await?;
                     requirements.push(RecordRequirement {
@@ -265,6 +271,7 @@ impl Source {
             &mut accepted,
             &mut support,
             true,
+            store.wrapping.as_deref(),
         )
         .await?;
         let page = DiscoveryPage {

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT EXISTS (SELECT 1 FROM record_identity) AS populated\n",
+  "query": "SELECT EXISTS (SELECT 1 FROM record_identity WHERE kind <> 'directory_settings') AS populated\n",
   "describe": {
     "columns": [
       {
@@ -17,5 +17,5 @@
       false
     ]
   },
-  "hash": "a4de430a023ec184acc71c45bb8f68cda4d5e8d0040daa599b66fca026049855"
+  "hash": "93ca804ee2ea565191749bd60919b25e1f92b505fdc497942dd079be9692aa90"
 }

@@ -38,6 +38,8 @@ pub struct ClientStore {
     pub(crate) account: AccountId,
     /// Ordinary SQLx pool; transactions keep their own checked-out connection.
     pub(crate) pool: SqlitePool,
+    /// Native key access shared by this workspace’s protected record operations.
+    pub(crate) key_access: crate::protected::KeyAccess,
 }
 
 /// Construct connection options without enabling SQL statement or bound-value logging.
@@ -50,6 +52,18 @@ pub(crate) fn options(path: &Path, settings: &StoreSettings) -> SqliteConnectOpt
 }
 
 impl ClientStore {
+    /// Attach a native key provider for on-demand protected payload access.
+    pub fn with_workspace_key_provider(
+        mut self,
+        provider: std::sync::Arc<dyn crate::protected::WorkspaceKeyProvider>,
+    ) -> Self {
+        self.key_access = crate::protected::KeyAccess::with_provider(
+            provider,
+            self.pool.connect_options().get_filename(),
+        );
+        self
+    }
+
     /// Read the native account qualification used by this store's operations.
     ///
     /// Use this when constructing record keys after opening a discovered workspace.
@@ -79,7 +93,11 @@ impl ClientStore {
             })
             .connect_with(options)
             .await?;
-        Ok(Self { account, pool })
+        Ok(Self {
+            account,
+            pool,
+            key_access: Default::default(),
+        })
     }
 
     /// Release pooled connections, waiting for outstanding operations to finish.

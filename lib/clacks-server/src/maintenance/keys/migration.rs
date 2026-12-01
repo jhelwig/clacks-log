@@ -98,6 +98,32 @@ pub(crate) async fn batch(
         .execute(&mut *tx)
         .await?;
     }
+    let remaining = limit - i64::try_from(count)?;
+    let owner = request.account();
+    let rows = sqlx::query_file!(
+        "sql/secrets/rotation/directory_settings.sql",
+        owner.to_string(),
+        request.source_version(),
+        remaining
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    count += u64::try_from(rows.len())?;
+    for row in rows {
+        use crate::secrets::{directory, envelope::DirectoryEnvelope};
+        let stored = DirectoryEnvelope::parse(&row.encrypted_envelope)?;
+        let source = keys::load_version(&mut *tx, wrapping, owner, stored.key_version()).await?;
+        let value = directory::open_settings(&source, owner, row.payload_id, &stored)?;
+        let encrypted = directory::seal_settings(&target, owner, row.payload_id, &value)?.encode();
+        sqlx::query_file!(
+            "sql/secrets/rotation/directory_settings_update.sql",
+            owner.to_string(),
+            row.payload_id,
+            encrypted
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
 
     metrics::counter!("clacks_secret_values_reencrypted_total").increment(count);

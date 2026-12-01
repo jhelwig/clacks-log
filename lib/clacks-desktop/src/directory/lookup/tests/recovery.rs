@@ -57,12 +57,12 @@ async fn configuration_changes_preserve_success_but_replace_dispatch_material() 
     requests(&old, 3).await;
     let new = fixture(vec![login(), found(), found()]).await?;
     let mut replacement = material();
-    replacement.login.password = "replacement-fixture-secret".into();
+    replacement.password = "replacement-fixture-secret".into();
     {
         let mut state = service.client.inner.state.lock().unwrap();
         state.selected = Ok(Some(Selected {
             origin: Arc::new(()),
-            material: replacement.clone(),
+            credentials: replacement.clone(),
             provider: clacks_model::directory::values::DirectoryProvider::Qrz,
             session: ProviderSession::Qrz(QrzSession::new(
                 providers::client()?,

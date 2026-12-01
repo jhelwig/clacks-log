@@ -533,8 +533,6 @@ mod tests {
         .await?;
         let (lookup, _runtime) = crate::directory::lookup::runtime::LookupRuntime::new(
             store.clone(),
-            watch::channel(None).1,
-            watch::channel(None).1,
             Default::default(),
         )
         .await;

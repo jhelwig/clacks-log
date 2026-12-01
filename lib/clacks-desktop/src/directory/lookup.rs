@@ -10,11 +10,11 @@ pub(crate) mod tests;
 
 use super::providers::ProviderSession;
 use clacks_client_store::store::ClientStore;
+use clacks_model::directory::values::DirectoryLogin;
 use clacks_model::{
     directory::values::{DirectorySnapshot, LookupKey},
     ids::LookupId,
 };
-use clacks_sync::protocol::directory::DirectoryMaterial;
 use failure::{LookupFailure, LookupFailureKind};
 use futures_util::{
     FutureExt,
@@ -43,7 +43,7 @@ pub(crate) enum LookupState {
     Found(Box<DirectorySnapshot>),
     /// An explicit provider absence preserves an eligible older snapshot.
     NotFound,
-    /// Current protected material requires replacement or explicit retry.
+    /// Current protected credentials requires replacement or explicit retry.
     PausedAuthentication,
     /// Safe failure diagnosis without provider payloads or secrets.
     Failed(LookupFailure),
@@ -110,18 +110,18 @@ pub(crate) struct LookupDemand {
     pub handle: Option<LookupHandle>,
 }
 
-/// Provider session and recovery state for the actual installed material.
+/// Provider session and recovery state for the actual installed credentials.
 #[derive(Clone)]
 struct Selected {
     /// Transient identity of this actual installed configuration, shared by its clones.
     origin: Arc<()>,
     /// Captured protected value; never included in telemetry.
-    material: DirectoryMaterial,
+    credentials: DirectoryLogin,
     /// Provider selected at actual network admission.
     provider: clacks_model::directory::values::DirectoryProvider,
     /// Pooled transport and transient authentication.
     session: ProviderSession,
-    /// Authentication rejection pauses only the affected current material.
+    /// Authentication rejection pauses only the affected current credentials.
     paused: bool,
     /// Longest outstanding provider-requested quiet period.
     retry_after: Option<(Instant, std::time::Duration)>,
@@ -143,6 +143,8 @@ struct Inner {
     context: Arc<OnceLock<eframe::egui::Context>>,
     /// Current failed consumers can resume after actual configuration recovery.
     configuration: watch::Sender<()>,
+    /// Serializes working-value refreshes from saves and sync notifications.
+    settings_refresh: tokio::sync::Mutex<()>,
 }
 
 /// Cloneable access to the current workspace's keyed directory operations.
@@ -284,14 +286,14 @@ impl LookupClient {
         self.request(key)
     }
 
-    /// A rejection of old material does not pause usable replacement material.
+    /// A rejection of old credentials does not pause usable replacement credentials.
     pub fn can_resume_authentication(&self) -> bool {
         self.inner.state.lock().is_ok_and(|state| {
             !state.closed && matches!(&state.selected, Ok(Some(selected)) if !selected.paused)
         })
     }
 
-    /// Subscribe to changes in provider selection or protected material.
+    /// Subscribe to changes in provider selection or protected credentials.
     pub fn configuration_changes(&self) -> watch::Receiver<()> {
         self.inner.configuration.subscribe()
     }

@@ -147,7 +147,8 @@ pub(super) async fn load(connection: &mut PgConnection, owner: AccountId) -> any
             }
 
             let value =
-                accepted::load_envelope(connection, envelope.descriptor.key, envelope.id).await?;
+                accepted::load_envelope(connection, envelope.descriptor.key, envelope.id, None)
+                    .await?;
             if let RecordState::Live(RecordValue::Service(service)) = value.state() {
                 requirements.extend(service.support.required.iter().cloned());
             }
@@ -236,8 +237,8 @@ async fn covered_alternative(
     let key = head.descriptor.key;
     if head.descriptor.stamp.accepted_at() == alternative.descriptor.stamp.accepted_at() {
         if matches!(key.id, RecordId::Service(_)) {
-            let current = accepted::load_envelope(connection, key, head.id).await?;
-            let historical = accepted::load_envelope(connection, key, alternative.id).await?;
+            let current = accepted::load_envelope(connection, key, head.id, None).await?;
+            let historical = accepted::load_envelope(connection, key, alternative.id, None).await?;
             return covers_alternative(&current, &historical, evidence);
         }
         if head.payload != alternative.payload {

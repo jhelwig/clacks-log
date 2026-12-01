@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 /// Editable account setup, excluding saved passwords and their lengths.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DirectorySetup {
+    /// Serialized comparison condition used in the settings forms.
+    pub version: String,
     /// Current selection and saved-provider availability.
     pub configuration: DirectoryConfiguration,
     /// Saved usernames keyed by their provider.
@@ -17,11 +19,33 @@ pub struct DirectorySetup {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum DirectorySaveOutcome {
     /// The submitted semantic change committed.
-    Committed(DirectoryConfiguration),
+    Committed {
+        /// Exact condition supplied by the originating form.
+        submitted: String,
+        /// Current editable configuration after the write.
+        setup: DirectorySetup,
+    },
     /// Current values already matched the submission.
-    Unchanged(DirectoryConfiguration),
+    Unchanged {
+        /// Exact condition supplied by the originating form.
+        submitted: String,
+        /// Current editable configuration.
+        setup: DirectorySetup,
+    },
     /// Another submission changed the displayed basis; review current configuration.
-    Stale(DirectoryConfiguration),
+    Stale(DirectorySetup),
+}
+
+#[cfg(feature = "ssr")]
+fn browser_setup(
+    setup: clacks_server::directory::DirectorySetup,
+) -> Result<DirectorySetup, ServerFnError> {
+    Ok(DirectorySetup {
+        version: serde_json::to_string(&setup.version)
+            .map_err(|_| ServerFnError::new("Could not encode the directory settings version."))?,
+        configuration: setup.configuration,
+        usernames: setup.usernames,
+    })
 }
 
 /// Read directory selection and credential availability for the signed-in account.
@@ -32,16 +56,13 @@ pub async fn load_directory() -> Result<DirectorySetup, ServerFnError> {
     let setup = clacks_server::directory::setup(&state, &principal)
         .await
         .map_err(clacks_server::auth::error::AuthError::from_store)?;
-    Ok(DirectorySetup {
-        configuration: setup.configuration,
-        usernames: setup.usernames,
-    })
+    browser_setup(setup)
 }
 
 /// Save an explicit configuration/material intent; secrets never appear in its response.
 #[server]
 pub async fn save_directory(
-    expected_revision: i64,
+    expected_version: String,
     selected: String,
     operation: String,
     provider: String,
@@ -52,6 +73,9 @@ pub async fn save_directory(
     use clacks_server::directory::{CredentialChange, DirectoryUpdate, DirectoryUpdateOutcome};
     let state = super::state()?;
     let principal = super::principal(&state).await?;
+    let expected_revision = serde_json::from_str(&expected_version).map_err(|_| {
+        ServerFnError::new("Reload the page to get the current directory settings.")
+    })?;
     let selected = if selected.is_empty() {
         None
     } else {
@@ -106,12 +130,16 @@ pub async fn save_directory(
         }
     })?;
     Ok(match result {
-        DirectoryUpdateOutcome::Committed(configuration) => {
-            DirectorySaveOutcome::Committed(configuration)
+        DirectoryUpdateOutcome::Committed(configuration) => DirectorySaveOutcome::Committed {
+            submitted: expected_version,
+            setup: browser_setup(configuration)?,
+        },
+        DirectoryUpdateOutcome::Unchanged(configuration) => DirectorySaveOutcome::Unchanged {
+            submitted: expected_version,
+            setup: browser_setup(configuration)?,
+        },
+        DirectoryUpdateOutcome::Stale(configuration) => {
+            DirectorySaveOutcome::Stale(browser_setup(configuration)?)
         }
-        DirectoryUpdateOutcome::Unchanged(configuration) => {
-            DirectorySaveOutcome::Unchanged(configuration)
-        }
-        DirectoryUpdateOutcome::Stale(configuration) => DirectorySaveOutcome::Stale(configuration),
     })
 }
