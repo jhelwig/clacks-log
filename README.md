@@ -158,11 +158,7 @@ Windows CI is temporarily disabled because of its runtime cost. Cargo
 timing HTML is available in the `cargo-timings-ubuntu-latest` artifact for seven
 days and reports compilation units and their dependency timelines.
 
-The self-hosted runner is scoped to this private repository and trusted writers.
-Same-repository pull-request conditions are defense in depth, not a security
-boundary for a public repository: a fork can change its workflow. Before making
-the repository public, establish an enforced trusted-workflow boundary for runner
-access. An issues-and-feature-requests-only policy does not enforce this itself.
+Pull request creation is limited to repository collaborators.
 
 The ordinary suite checks IPv6 multicast socket construction and options.
 IPv6 packet delivery, receiver coexistence, group isolation and capture are an
