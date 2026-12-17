@@ -84,12 +84,10 @@ Start-Process -FilePath .\target\debug\clacks-log.exe -ArgumentList "--version" 
 Get-Content version.txt
 ```
 
-The Windows job uses the dedicated `clacks-windows` runner. Cargo's standard
-`CARGO_TARGET_DIR` points to a `target` directory beside `GITHUB_WORKSPACE`, outside
-the source checkout.
-Cargo retains compiled dependencies and tracks freshness across builds; normal
-checkout cleaning leaves this directory intact. Cargo downloads remain in the
-runner's managed `CARGO_HOME`. No cloud cache upload or download is involved.
+The Windows job runs on a GitHub-hosted `windows-latest` runner. Cargo's
+standard `CARGO_TARGET_DIR` points to the checkout's `target` directory. The job
+restores no build cache: each run compiles the tagged source from scratch with
+the pinned toolchain, and the runner is discarded afterwards.
 
 Packaging scratch files and delivery outputs stay under the checkout's `target`
 directory and are recreated for each run. The MSI compiler receives the compiled

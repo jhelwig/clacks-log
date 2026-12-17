@@ -22,13 +22,13 @@ jobs:
       group: clacks-production
       cancel-in-progress: false
       queue: max
-    runs-on: [self-hosted, Linux, X64, clacks-linux]
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: clacks-production
     env:
       SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
-      - name: Check self-hosted deployment prerequisites
+      - name: Check deployment prerequisites
         run: |
           command -v gh
           command -v ssh

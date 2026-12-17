@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   eligibility:
-    runs-on: [self-hosted, Linux, X64, clacks-linux]
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
@@ -48,8 +48,8 @@ jobs:
             echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
           fi
           echo "artifact=release-eligibility-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-      - name: Use persistent local Cargo build artifacts
-        run: printf 'CARGO_TARGET_DIR=%s\n' "$(dirname "$GITHUB_WORKSPACE")/target" >> "$GITHUB_ENV"
+      - name: Locate Cargo build artifacts in the checkout
+        run: printf 'CARGO_TARGET_DIR=%s\n' "$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
       - name: Fetch locked dependencies
         run: cargo fetch --locked
       - name: Build focused packaging helper
@@ -80,7 +80,7 @@ jobs:
 
   geography:
     needs: eligibility
-    runs-on: [self-hosted, Linux, X64, clacks-linux]
+    runs-on: ubuntu-latest
     env:
       RUST_LOG: info
     outputs:
@@ -89,8 +89,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.eligibility.outputs.sha }}
-      - name: Use persistent local Cargo build artifacts
-        run: printf 'CARGO_TARGET_DIR=%s\n' "$(dirname "$GITHUB_WORKSPACE")/target" >> "$GITHUB_ENV"
+      - name: Locate Cargo build artifacts in the checkout
+        run: printf 'CARGO_TARGET_DIR=%s\n' "$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
       - name: Identify geographic build inputs
         id: inputs
         env:
@@ -151,7 +151,7 @@ jobs:
       always() && !cancelled() && needs.geography.result == 'success' &&
       needs.eligibility.result == 'success' &&
       (needs.eligibility.outputs.release == 'true' || inputs.platform == 'windows' || inputs.platform == 'both')
-    runs-on: [self-hosted, Windows, X64, clacks-windows]
+    runs-on: windows-latest
     env:
       RELEASE_MODE: ${{ needs.eligibility.outputs.release }}
       SOURCE_TAG: ${{ needs.eligibility.outputs.tag }}
@@ -170,9 +170,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.eligibility.outputs.sha }}
-      - name: Use persistent local Cargo build artifacts
+      - name: Locate Cargo build artifacts in the checkout
         run: |
-          $target = Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) 'target'
+          $target = Join-Path $env:GITHUB_WORKSPACE 'target'
           "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
       - name: Fetch locked Rust dependencies
         run: cargo fetch --locked
@@ -658,7 +658,7 @@ jobs:
   publish:
     if: needs.eligibility.outputs.release == 'true' && needs.windows.result == 'success' && needs.macos.result == 'success'
     needs: [eligibility, windows, macos]
-    runs-on: [self-hosted, Linux, X64, clacks-linux]
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     concurrency:

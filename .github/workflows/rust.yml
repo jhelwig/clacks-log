@@ -24,7 +24,7 @@ jobs:
 
   changes:
     name: Classify changes
-    runs-on: [self-hosted, Linux, X64, clacks-linux]
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
@@ -60,16 +60,13 @@ jobs:
 
   verify:
     needs: changes
-    # Keep executable PR work on this runner limited to same-repository branches.
-    if: >-
-      needs.changes.outputs.docs_only == 'false' &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: needs.changes.outputs.docs_only == 'false'
     strategy:
       fail-fast: false
       matrix:
         # Windows verification is temporarily deferred due to CI runtime cost.
         os: [ubuntu-latest]
-    runs-on: [self-hosted, Linux, X64, clacks-linux]
+    runs-on: ${{ matrix.os }}
     services:
       postgres:
         image: postgres@sha256:b994732fcf33f73776c65d3a5bf1f80c00120ba5007e8ab90307b1a743c1fc16
@@ -94,10 +91,17 @@ jobs:
       CLACKS_TEST_RUNTIME_DATABASE_URL: postgres://clacks_runtime@127.0.0.1:5432/clacks
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Use persistent local Cargo build artifacts
-        run: printf 'CARGO_TARGET_DIR=%s\n' "$(dirname "$GITHUB_WORKSPACE")/target" >> "$GITHUB_ENV"
+      - name: Locate Cargo build artifacts in the checkout
+        run: printf 'CARGO_TARGET_DIR=%s\n' "$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
+      - name: Install native desktop build libraries and PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            clang cmake libfontconfig1-dev libssl-dev libudev-dev libwayland-dev \
+            libxkbcommon-dev pkg-config postgresql-client
       - name: Resolve repository Rust toolchain
         run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install pinned Cargo manifest sorter
         run: cargo install cargo-sort --version 2.1.4 --locked
       - name: Check Cargo manifest organization
@@ -188,21 +192,18 @@ jobs:
 
   verify-web:
     needs: changes
-    # One dedicated runner executes these jobs sequentially. Cargo keeps build
-    # artifacts outside the cleaned source checkout and tracks their freshness.
-    if: >-
-      needs.changes.outputs.docs_only == 'false' &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: [self-hosted, Linux, X64, clacks-linux]
+    if: needs.changes.outputs.docs_only == 'false'
+    runs-on: ubuntu-latest
     env:
       SQLX_OFFLINE: 'true'
       LEPTOS_OUTPUT_NAME: clacks-web
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Use persistent local Cargo build artifacts
-        run: printf 'CARGO_TARGET_DIR=%s\n' "$(dirname "$GITHUB_WORKSPACE")/target" >> "$GITHUB_ENV"
+      - name: Locate Cargo build artifacts in the checkout
+        run: printf 'CARGO_TARGET_DIR=%s\n' "$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
       - name: Resolve repository Rust toolchain
         run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Fetch locked Rust dependencies
         run: cargo fetch --locked
       - name: Install pinned Rust web build tooling
@@ -222,7 +223,7 @@ jobs:
     name: CI result
     needs: [changes, verify, verify-web, dependencies]
     if: always()
-    runs-on: [self-hosted, Linux, X64, clacks-linux]
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Require the expected verification outcomes

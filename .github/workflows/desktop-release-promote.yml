@@ -13,13 +13,13 @@ permissions:
 
 jobs:
   promote:
-    runs-on: [self-hosted, Linux, X64, clacks-linux]
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Use persistent local Cargo build artifacts
-        run: printf 'CARGO_TARGET_DIR=%s\n' "$(dirname "$GITHUB_WORKSPACE")/target" >> "$GITHUB_ENV"
+      - name: Locate Cargo build artifacts in the checkout
+        run: printf 'CARGO_TARGET_DIR=%s\n' "$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
       - name: Build release tooling
         run: |
           cargo fetch --locked

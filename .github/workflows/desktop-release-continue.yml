@@ -17,7 +17,7 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
-    runs-on: [self-hosted, Linux, X64, clacks-linux]
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
@@ -48,7 +48,7 @@ jobs:
     name: Continue the verified release request
     needs: request
     if: needs.request.outputs.branch != ''
-    runs-on: [self-hosted, Linux, X64, clacks-linux]
+    runs-on: ubuntu-latest
     permissions:
       contents: write
       actions: write
@@ -60,8 +60,8 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
-      - name: Use persistent local Cargo build artifacts
-        run: printf 'CARGO_TARGET_DIR=%s\n' "$(dirname "$GITHUB_WORKSPACE")/target" >> "$GITHUB_ENV"
+      - name: Locate Cargo build artifacts in the checkout
+        run: printf 'CARGO_TARGET_DIR=%s\n' "$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
       - name: Build source-owned release tooling
         run: |
           cargo fetch --locked
