@@ -21,7 +21,7 @@ contacts survive restart and use the existing account-owned native records,
 SQLite persistence and pending synchronization state.
 
 Extend the actual desktop application, its application-owned Tokio runtime,
-shared UI components and client store. Keep Rust 1.99.1, egui/eframe with wgpu,
+shared UI components and client store. Keep egui/eframe with wgpu,
 and the thin application wrapper. The contact list, forms and storage operations
 must be production components that later capabilities extend.
 

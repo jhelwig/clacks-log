@@ -101,7 +101,7 @@ Use the profile's existing team/prefix/access-group identity across upgrades.
 
 ## Native build and bundle inputs
 
-The workflow selects `macos-26` and Xcode 26.6 explicitly, pins Rust 1.99.1
+The workflow selects `macos-26` and Xcode 26.6 explicitly, pins Rust
 through `rust-toolchain.toml`, uses locked dependencies and builds offline
 after fetching them. Record actual image/tool versions: runner images can
 change while their label stays the same. Local builds with another Xcode are

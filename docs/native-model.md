@@ -36,7 +36,7 @@ define the native-model requirements. In particular:
 This document specifies values and behavior, not physical database tables,
 synchronization messages, an entry interface, a catalog downloader or a complete
 ADIF importer/exporter. Those implementations have their own backlog items.
-Rust 1.99.1, standard Serde serialization, libraries in `lib/<crate-name>` and
+Rust, standard Serde serialization, libraries in `lib/<crate-name>` and
 thin applications in `bin/<application-name>` remain selected. This document
 does not select dependency versions or create a workspace.
 

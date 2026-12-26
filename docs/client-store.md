@@ -16,8 +16,7 @@ relational mapping, transactional local saves, persisted synchronization
 transitions and consistent reads. It does not implement a second synchronization
 algorithm, a server, network transport, provider requests, an entry UI or an
 artificial executable environment. No new application crate is needed for this
-capability. Rust remains 1.99.1; dependencies and package metadata are inherited
-from the workspace.
+capability. Dependencies and package metadata are inherited from the workspace.
 
 Selected requirements:
 
@@ -815,7 +814,7 @@ Required verification for the store:
 9. Build/check offline query metadata from all migrations and validate it in CI;
    demonstrate ordinary offline builds without `DATABASE_URL`. Check realistic
    query plans and bound dynamic filter values.
-10. Run workspace formatting, tests, documentation and Clippy under Rust 1.99.1;
+10. Run workspace formatting, tests, documentation and Clippy;
     Linux CI must pass. Windows CI is temporarily disabled because of its runtime
     cost; Windows platform verification remains a release obligation. Rust-only
     tooling, reference-only TQSL and existing native/sync regression tests remain

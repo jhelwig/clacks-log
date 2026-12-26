@@ -7,12 +7,12 @@ Clacks's production importer, signer or serializer. It needs no external program
 None is a real user credential. All keys, passwords, seeds, salts and initialization
 vectors are public test data and must never be used outside tests.
 
-From the checkout, using Rust 1.99.1 and the committed lockfile:
+From the checkout, using the committed lockfile:
 
 ```sh
-cargo +1.99.1 run --release --bin clacks-lotw-fixtures --locked --offline -- --help
-cargo +1.99.1 run --release --bin clacks-lotw-fixtures --locked --offline -- --check
-cargo +1.99.1 run --release --bin clacks-lotw-fixtures --locked --offline -- --write
+cargo run --release --bin clacks-lotw-fixtures --locked --offline -- --help
+cargo run --release --bin clacks-lotw-fixtures --locked --offline -- --check
+cargo run --release --bin clacks-lotw-fixtures --locked --offline -- --write
 ```
 
 No arguments displays help. Only `--write` changes files. `--check` reconstructs

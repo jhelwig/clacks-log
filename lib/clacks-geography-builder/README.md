@@ -12,7 +12,7 @@ See [shipping maintenance](../../references/geography/shipping/README.md#mainten
 Authoring reads pinned originals and writes reviewed recipe/correction files;
 `fetch`, `build` and `verify` retain their separate responsibilities.
 
-Run from the workspace root with Rust 1.99.1:
+Run from the workspace root:
 
 ```sh
 cargo run -p clacks-geography-build --release --locked --offline -- --help
@@ -45,7 +45,7 @@ The CLI configures structured diagnostics on stderr (`RUST_LOG`, default `info`)
 Ordinary tests need no public network; loopback acquisition tests need TCP permission. Run the real-source suite separately after explicit acquisition:
 
 ```sh
-CLACKS_GEOGRAPHY_CACHE=<cache> cargo +1.99.1 test -p clacks-geography-builder --test real_sources --release --locked --offline -- --ignored
+CLACKS_GEOGRAPHY_CACHE=<cache> cargo test -p clacks-geography-builder --test real_sources --release --locked --offline -- --ignored
 ```
 
 That suite checks the compiled artifact through production queries and independently checks original source facts. Geometry fixtures can be reproduced through its `reviewed_recipe_inputs_match_original_sources` test with `CLACKS_REFRESH_GEOGRAPHY_FIXTURES=1`; it does not author or rewrite the recipe's policies/mappings. No Python, native geographic executable or TrustedQSL execution is used. Source-data notices are separate from Clacks's Elastic License 2.0.

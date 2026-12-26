@@ -616,8 +616,8 @@ profile authorizing `com.w7hex.clacks-log` and its default Keychain access
 group. Keep the private signing key and profile outside the repository. This is
 a local development/test host, not a distribution or notarization workflow.
 
-Build with `LEPTOS_OUTPUT_NAME=clacks-web cargo +1.99.1 build --bin clacks-log
---locked --offline`. For native tests, instead use `cargo +1.99.1 test -p
+Build with `LEPTOS_OUTPUT_NAME=clacks-web cargo build --bin clacks-log
+--locked --offline`. For native tests, instead use `cargo test -p
 clacks-desktop --lib --no-run --locked --offline` with that same environment,
 then set `EXECUTABLE` below to the actual executable path printed by Cargo.
 
@@ -636,7 +636,7 @@ APP_BUNDLE="$BUNDLE_ROOT/Clacks Log.app"
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
 cp bin/clacks-log/macos/Info.plist "$APP_BUNDLE/Contents/Info.plist"
 cp "$EXECUTABLE" "$APP_BUNDLE/Contents/MacOS/clacks-log"
-PACKAGE_ID="$(cargo +1.99.1 pkgid -p clacks-log --locked --offline)"
+PACKAGE_ID="$(cargo pkgid -p clacks-log --locked --offline)"
 VERSION="${PACKAGE_ID##*#}"
 VERSION="${VERSION##*@}"
 /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $VERSION" "$APP_BUNDLE/Contents/Info.plist"

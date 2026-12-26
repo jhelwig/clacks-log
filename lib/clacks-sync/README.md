@@ -133,7 +133,7 @@ writable copies of a desktop identity remain outside this library's guarantees.
 
 ## Validation
 
-Use Rust 1.99.1 and the committed lockfile. Run the [workspace verification
+Use the committed lockfile. Run the [workspace verification
 commands](../../README.md#development) from the repository root. Windows target
 checks establish compilation, not Windows runtime or database durability.
 

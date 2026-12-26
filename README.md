@@ -118,7 +118,8 @@ For a running server and web interface, follow the complete
 [server development setup](docs/server-development.md), including local PostgreSQL,
 role/password setup, secret-file formats, OIDC configuration and the watch loop.
 
-Use the pinned Rust 1.99.1 compiler and committed lockfile. Project-owned
+Rustup selects the pinned compiler from `rust-toolchain.toml`; use it with the
+committed lockfile. Project-owned
 maintenance tooling and non-trivial fixture generation are Rust too; Python is
 not used, including for uncommitted fixture authoring.
 
@@ -126,15 +127,15 @@ The [maintenance tool](lib/clacks-reference-data/README.md) checks or regenerate
 derived LoTW datasets without executing reference sources:
 
 ```sh
-cargo +1.99.1 run --bin clacks-lotw-data --locked --offline -- --help
-cargo +1.99.1 run --bin clacks-lotw-data --locked --offline -- --check
-cargo +1.99.1 run --bin clacks-lotw-data --locked --offline -- --write
+cargo run --bin clacks-lotw-data --locked --offline -- --help
+cargo run --bin clacks-lotw-data --locked --offline -- --check
+cargo run --bin clacks-lotw-data --locked --offline -- --write
 ```
 
 Reconstruct and verify all synthetic LoTW fixtures using the locked Rust tools:
 
 ```sh
-cargo +1.99.1 run --release --bin clacks-lotw-fixtures --locked --offline -- --check
+cargo run --release --bin clacks-lotw-fixtures --locked --offline -- --check
 ```
 
 Use `--help` for usage and `--write` to regenerate. The
@@ -147,7 +148,7 @@ fixtures compile once and the dependency graph is linked once per suite. For
 example, run the contact-page cases with:
 
 ```sh
-cargo +1.99.1 test -p clacks-client-store --test integration --locked --offline contact_pages::
+cargo test -p clacks-client-store --test integration --locked --offline contact_pages::
 ```
 
 Continuous integration (CI) builds workspace applications and tests together,
@@ -166,7 +167,7 @@ explicit native check using an existing non-loopback IPv6 interface. The case
 is listed as ignored, with its prerequisite, in ordinary test runs. Run it with:
 
 ```sh
-cargo +1.99.1 test -p clacks-desktop --lib --locked --offline ws_suite::tests::socket::ipv6_multicast_capture_on_existing_interface -- --ignored --exact --nocapture
+cargo test -p clacks-desktop --lib --locked --offline ws_suite::tests::socket::ipv6_multicast_capture_on_existing_interface -- --ignored --exact --nocapture
 ```
 
 The check reports the selected interface and keeps traffic on this computer
@@ -186,14 +187,14 @@ server guide; they never skip silently when that configuration is missing.
 Verify the workspace:
 
 ```sh
-cargo +1.99.1 install cargo-sort --version 2.1.4 --locked
-cargo +1.99.1 sort --workspace --check --check-format
-cargo +1.99.1 fmt --all --check
-cargo +1.99.1 test --workspace --all-targets --locked --offline
-cargo +1.99.1 test --workspace --doc --locked --offline
-cargo +1.99.1 clippy --workspace --all-targets --locked --offline -- -D warnings
-cargo +1.99.1 check --workspace --all-targets --target x86_64-pc-windows-msvc --locked --offline
-RUSTDOCFLAGS='-D warnings' cargo +1.99.1 doc --workspace --no-deps --document-private-items --locked --offline
+cargo install cargo-sort --version 2.1.4 --locked
+cargo sort --workspace --check --check-format
+cargo fmt --all --check
+cargo test --workspace --all-targets --locked --offline
+cargo test --workspace --doc --locked --offline
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+cargo check --workspace --all-targets --target x86_64-pc-windows-msvc --locked --offline
+RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --document-private-items --locked --offline
 ```
 
 Use `members = ["bin/*", "lib/*"]` so new crates join the workspace automatically
@@ -201,7 +202,7 @@ without maintaining an individual member list. Keep all dependency tables
 alphabetical, with no informal blank-line groups.
 [cargo-sort](https://github.com/DevinR528/cargo-sort) handles
 the root and member manifests, including target-specific dependencies; run
-`cargo +1.99.1 sort --workspace` from the repository root to apply the formatting
+`cargo sort --workspace` from the repository root to apply the formatting
 configured in `tomlfmt.toml`. Comments belong beside the entry whose purpose or
 constraint they explain. CI runs the same check before compiling applications.
 

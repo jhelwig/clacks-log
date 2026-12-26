@@ -4,9 +4,9 @@ This library maintains the pinned Logbook of The World (LoTW) reference data.
 `bin/clacks-lotw-data` is its thin executable entry point. Run from the checkout:
 
 ```sh
-cargo +1.99.1 run --bin clacks-lotw-data --locked --offline -- --help
-cargo +1.99.1 run --bin clacks-lotw-data --locked --offline -- --check
-cargo +1.99.1 run --bin clacks-lotw-data --locked --offline -- --write
+cargo run --bin clacks-lotw-data --locked --offline -- --help
+cargo run --bin clacks-lotw-data --locked --offline -- --check
+cargo run --bin clacks-lotw-data --locked --offline -- --write
 ```
 
 No arguments or `--help` displays usage without changing files. `--check` verifies
@@ -26,9 +26,9 @@ fixed public test keys and recipes, independently of the production importer,
 signer and serializer. Its cryptographic dependencies are confined to that feature.
 
 ```sh
-cargo +1.99.1 run --release --bin clacks-lotw-fixtures --locked --offline -- --help
-cargo +1.99.1 run --release --bin clacks-lotw-fixtures --locked --offline -- --check
-cargo +1.99.1 run --release --bin clacks-lotw-fixtures --locked --offline -- --write
+cargo run --release --bin clacks-lotw-fixtures --locked --offline -- --help
+cargo run --release --bin clacks-lotw-fixtures --locked --offline -- --check
+cargo run --release --bin clacks-lotw-fixtures --locked --offline -- --write
 ```
 
 No arguments or `--help` displays usage. `--check` reconstructs every fixture and

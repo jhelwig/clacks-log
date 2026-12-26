@@ -32,7 +32,7 @@ existing permissions, not independent attestations against a malicious writer.
 
 Use `author-shipping` only when maintaining reviewed inputs; see
 [shipping maintenance](shipping/README.md#maintenance-and-verification).
-For explicit local production with Rust 1.99.1:
+For explicit local production:
 
 ```sh
 cargo run -p clacks-geography-build --release --locked --offline -- fetch --recipe references/geography/shipping.json --cache "$CLACKS_GEOGRAPHY_CACHE"

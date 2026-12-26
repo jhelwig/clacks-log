@@ -16,7 +16,7 @@ validated operating context active on this client. Reusable-record saves are
 separate actions. Existing contacts retain their recorded historical snapshots.
 
 Extend the real egui desktop application from #39 and SQLite store from #6. Keep
-Rust 1.99.1, the wgpu renderer, the application-owned Tokio runtime, and the thin
+the wgpu renderer, the application-owned Tokio runtime, and the thin
 `bin/clacks-log` wrapper around `lib/clacks-desktop`. No mock store, replacement
 application shell, demonstration editor or test-only runtime is a deliverable.
 

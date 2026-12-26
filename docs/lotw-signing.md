@@ -61,7 +61,7 @@ No process-global credential store, configuration cache, mutable error state or
 application runtime in this library. Callers supply credentials, definitions,
 evaluation time and prepared submissions explicitly.
 
-Use Rust 1.99.1 and workspace-inherited metadata/dependencies. Public items live
+Use workspace-inherited metadata/dependencies. Public items live
 in owning modules, with named module files rather than `mod.rs`. Document their
 caller-visible purpose, guarantees and errors. No public APIs solely for tests,
 runtime-pluggable backend framework or custom writer framework is needed.
@@ -366,7 +366,7 @@ Keep known test private keys in test support and constructors in the dedicated
 Rust fixture tool, isolated from application dependencies. Non-trivial fixtures
 must be reproducible with the project's locked Rust tooling; Python generation
 is prohibited even when its scripts are not checked in. Use
-`cargo +1.99.1 run --release --bin clacks-lotw-fixtures --locked --offline -- --check`
+`cargo run --release --bin clacks-lotw-fixtures --locked --offline -- --check`
 to reconstruct and compare all committed bytes; `--write` regenerates them. Record
 source commit/configuration, construction procedure/tool versions, explicit
 inputs, password/algorithm cases, expected metadata, exact signing input/signature

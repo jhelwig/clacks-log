@@ -1,6 +1,6 @@
 # Native-model library
 
-This Rust 1.99.1 library implements the [native-model specification](../../docs/native-model.md).
+This Rust library implements the [native-model specification](../../docs/native-model.md).
 It provides pure values, records, validation and selection operations for the
 desktop and server. It performs no network access, persistence or file publication.
 
