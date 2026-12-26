@@ -17,7 +17,7 @@ cleanly. It uses production libraries and durable storage throughout.
 Windows is this foundation's delivery target. D392 advances early Windows
 installation artifacts ahead of complete MVP workflow readiness, followed by
 macOS packaging in a separate milestone. Final release-readiness validation
-covers both platforms; Linux desktop delivery remains deferred. Keep Rust 1.99.1 from
+covers both platforms; Linux desktop delivery remains deferred. Keep the Rust version from
 `rust-toolchain.toml`, workspace-inherited dependencies and Elastic License 2.0.
 Project-owned tooling and non-trivial fixtures are Rust-only.
 
@@ -402,7 +402,7 @@ explicitly unverified.
 The [desktop guide](../lib/clacks-desktop/README.md) documents configuration,
 platform integration, dependency obligations and native verification. Resolved
 dependency versions are pinned in `Cargo.lock`. Desktop and exporter paths must
-remain compatible with Rust 1.99.1 and must not introduce OpenSSL.
+remain compatible with the pinned Rust version and must not introduce OpenSSL.
 
 Primary API references supporting the integration boundaries:
 

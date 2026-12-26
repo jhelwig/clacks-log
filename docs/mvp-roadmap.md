@@ -280,7 +280,7 @@ hosted subscription are outside this milestone's required scope.
 
 ## Scope and planning boundaries
 
-The selected architecture remains Rust 1.99.1, egui on the desktop with SQLite,
+The selected architecture remains Rust, egui on the desktop with SQLite,
 and one Axum/Leptos server application with PostgreSQL. Libraries belong under
 `lib/<crate-name>` and thin application wrappers under `bin/<application-name>`.
 Windows is the MVP desktop target; tooling and architecture remain suitable for

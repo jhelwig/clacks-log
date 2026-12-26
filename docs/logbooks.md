@@ -19,7 +19,7 @@ preserved. A logbook is a tag-defined view of account-owned contacts, not an
 owner of separate QSO copies. Contacts can have multiple tags or none.
 
 Use the real egui/eframe desktop, its application-owned Tokio runtime and the
-SQLite store. Preserve Rust 1.99.1, the thin application wrapper, production
+SQLite store. Preserve the thin application wrapper, production
 observability and cross-platform foundations. Windows remains the MVP target.
 No server connection, enrollment, provider access or saved station profile is
 required for this workflow.

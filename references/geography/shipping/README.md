@@ -88,7 +88,7 @@ identity comes from the packaging pipeline rather than authored recipe fields.
 From the repository root:
 
 ```sh
-cargo +1.99.1 run -p clacks-geography-build --release --locked --offline -- author-shipping \
+cargo run -p clacks-geography-build --release --locked --offline -- author-shipping \
   --references references --cache "$CLACKS_GEOGRAPHY_CACHE"
 ```
 
@@ -110,7 +110,7 @@ set `CLACKS_GEOGRAPHY_BUNDLE` to that exact bundle directory:
 ```sh
 CLACKS_GEOGRAPHY_CACHE="$CLACKS_GEOGRAPHY_CACHE" \
 CLACKS_GEOGRAPHY_BUNDLE="$CLACKS_GEOGRAPHY_BUNDLE" \
-cargo +1.99.1 test -p clacks-geography-builder --test real_sources --release --locked --offline \
+cargo test -p clacks-geography-builder --test real_sources --release --locked --offline \
   shipping_inventory_and_required_us_fields -- --ignored --exact
 ```
 

@@ -25,7 +25,7 @@ tag leaves an active, untagged contact accessible through All contacts and
 Untagged. It does not delete the QSO.
 
 Extend the existing saved-contact editor, history selection, shared components,
-application runtime and SQLite store. Preserve Rust 1.99.1, egui/eframe with wgpu,
+application runtime and SQLite store. Preserve egui/eframe with wgpu,
 SQLx and cross-platform foundations; Windows remains the MVP desktop target.
 These are production extensions, not a separate contact browser or temporary host.
 

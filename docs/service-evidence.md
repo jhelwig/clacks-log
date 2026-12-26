@@ -712,7 +712,7 @@ Extend real production record domains and operations rather than build a
 parallel demonstration. No catch-all service crate or empty future signing
 scaffold is required. Use `service.rs` and named child modules, without `mod.rs`;
 subdivide files as actual implementation warrants. Follow the workspace's
-Rust 1.99.1, `lib/`/`bin/`, inherited Cargo metadata, standard serialization,
+`lib/`/`bin/`, inherited Cargo metadata, standard serialization,
 documentation and checked-error conventions. Exact Rust signatures and physical
 storage encodings belong in the implementation plan without changing contracts.
 

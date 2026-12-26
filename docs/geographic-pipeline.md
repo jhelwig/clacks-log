@@ -96,7 +96,7 @@ shared crate, backend/plugin framework, generic task dispatcher or xtask is need
 Readers do not depend on downloads, shapefile decoding or coordinate transformation
 libraries. The builder uses the explicit artifact validator for production acceptance.
 
-Use Rust 1.99.1, workspace-inherited dependencies/metadata, ordinary Serde types,
+Use workspace-inherited dependencies/metadata, ordinary Serde types,
 named module files and owning-module APIs. Follow repository documentation,
 error-handling and Rust-only tooling requirements. No public interface exists solely
 for tests. Use typed `thiserror` domain errors where callers need categories and

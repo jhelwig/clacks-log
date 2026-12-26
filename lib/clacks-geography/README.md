@@ -21,7 +21,7 @@ protection only when native geographic evidence changes; explicit-point display
 precision alone preserves them. Neither operation performs I/O or persists data.
 Editors and live capture use the same native rules with their owning precedence.
 
-Run `cargo +1.99.1 test -p clacks-geography --locked --offline` and the corresponding
+Run `cargo test -p clacks-geography --locked --offline` and the corresponding
 Clippy checks. Fixtures are authored or reproduced in Rust and use the production
 writer/reader. Shipping data is a cacheable packaging dependency; see the
 [build procedure](../../references/geography/BUILDING.md).

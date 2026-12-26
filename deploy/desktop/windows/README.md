@@ -105,7 +105,7 @@ post-install launch is configured. The selected original icon and provenance
 live in the spec's assets and `lib/clacks-desktop/assets/README.md`.
 
 Use the Windows job in `.github/workflows/desktop-release.yml` as the executable build recipe on
-native Windows: pinned Rust 1.99.1 and lockfile, release production EXE, pinned
+native Windows: pinned Rust toolchain and lockfile, release production EXE, pinned
 notice generator, digest-verified msi-builder 1.2.0, default package read-back,
 executable version comparison, native import listing, final checksums, then upload.
 The focused helper's `--help` documents its arguments. Declarative MSI authoring

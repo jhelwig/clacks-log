@@ -17,7 +17,7 @@ with the directory you choose.
 ## Prerequisites
 
 Install Docker with its daemon running, Rustup, a shell, `curl`, `od`, and `head`.
-The repository's `rust-toolchain.toml` selects Rust 1.99.1. PostgreSQL commands
+The repository's `rust-toolchain.toml` selects the Rust version. PostgreSQL commands
 below run inside its container; no host PostgreSQL installation is needed.
 
 ```sh
